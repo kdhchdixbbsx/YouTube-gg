@@ -19,6 +19,7 @@ def pick_topic():
     for t in topics:
         if t not in used:
             return t
+           
     sys.exit("No unused topics left in topics.txt - add more.")
 
 
@@ -68,21 +69,23 @@ def duration(path):
 def fetch_clip(query, dest, used_ids):
     import requests
     r = requests.get(
-        "https://api.pexels.com/videos/search",
-        headers={"Authorization": os.environ["PEXELS_API_KEY"]},
-        params={"query": query, "orientation": "portrait", "per_page": 8},
+        "https://pixabay.com/api/videos/",
+        params={"key": os.environ["PIXABAY_API_KEY"], "q": query, "per_page": 20, "safesearch": "true"},
         timeout=60,
     )
     r.raise_for_status()
-    for v in r.json().get("videos", []):
+    for v in r.json().get("hits", []):
         if v["id"] in used_ids:
             continue
-        files = [f for f in v["video_files"] if f.get("file_type") == "video/mp4" and f.get("height")]
-        if not files:
+        vids = v.get("videos", {})
+        pick = None
+        for size in ("medium", "large", "small", "tiny"):
+            if vids.get(size, {}).get("url"):
+                pick = vids[size]["url"]
+                break
+        if not pick:
             continue
-        good = [f for f in files if f["height"] >= 1280]
-        f = min(good, key=lambda x: x["height"]) if good else max(files, key=lambda x: x["height"])
-        data = requests.get(f["link"], timeout=180)
+        data = requests.get(pick, timeout=180)
         data.raise_for_status()
         dest.write_bytes(data.content)
         used_ids.add(v["id"])
@@ -135,7 +138,7 @@ def upload(video, meta):
     body = {
         "snippet": {
             "title": meta["title"][:100],
-            "description": meta["description"] + "\n\n#Shorts\nFootage: Pexels",
+            "description": meta["description"] + "\n\n#Shorts\nFootage: Pixabay",
             "tags": meta["tags"],
             "categoryId": "27",
         },
