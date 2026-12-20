@@ -1,0 +1,47 @@
+name: daily-video
+on:
+  schedule:
+    - cron: "0 14 * * *"   # every day 14:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build the video but do not upload"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Make video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          PRIVACY: ${{ vars.PRIVACY }}
+          AI_DISCLOSURE: ${{ vars.AI_DISCLOSURE }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python run.py
+      - name: Save preview video
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-video
+          path: work/final.mp4
+      - name: Mark topic used
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "video-bot"
+          git config user.email "video-bot@users.noreply.github.com"
+          git add used.txt
+          git diff --cached --quiet || (git commit -m "mark topic used" && git push)
