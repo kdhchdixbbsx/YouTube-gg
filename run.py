@@ -1,9 +1,9 @@
-"""Daily YouTube Shorts pipeline: topic -> script (Gemini) -> voice -> stock footage -> video -> upload."""
+"""Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> stock footage -> video -> upload."""
 import json, os, re, subprocess, sys, pathlib
 
 NICHE = "surprising science facts"      # <-- change to your niche
 VOICE = "en-US-AndrewNeural"            # edge-tts voice
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-flash-latest"
+GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
@@ -32,16 +32,16 @@ Return ONLY a JSON object with these keys:
 "tags": list of 5-8 strings,
 "narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
 "visuals": list of 5 short stock-footage search phrases (1-3 words each, concrete things that can be filmed)."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     r = requests.post(
-        url,
-        headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
-        json={"contents": [{"parts": [{"text": prompt}]}],
-              "generationConfig": {"responseMimeType": "application/json"}},
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+        json={"model": GROQ_MODEL,
+              "messages": [{"role": "user", "content": prompt}],
+              "response_format": {"type": "json_object"}},
         timeout=120,
     )
     r.raise_for_status()
-    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    text = r.json()["choices"][0]["message"]["content"]
     text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     return json.loads(text)
 
