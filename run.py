@@ -19,7 +19,6 @@ def pick_topic():
     for t in topics:
         if t not in used:
             return t
-           
     sys.exit("No unused topics left in topics.txt - add more.")
 
 
@@ -93,7 +92,54 @@ def fetch_clip(query, dest, used_ids):
     return False
 
 
-def build_video(visuals, audio, out):
+def find_font():
+    for path in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ):
+        if os.path.exists(path):
+            return pathlib.Path(path).stem.replace("-Bold", "").replace("Bold", "").strip() or "DejaVu Sans"
+    return "DejaVu Sans"
+
+
+def ass_time(t):
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    sec = t % 60
+    return f"{h}:{m:02d}:{sec:05.2f}"
+
+
+def make_captions(text, total, out):
+    """Pop-in captions, 3 words at a time, timed evenly across the audio."""
+    words = re.findall(r"\S+", text)
+    chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+    weights = [max(1, sum(len(w) for w in c)) for c in chunks]
+    scale = total / sum(weights)
+    header = (
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Pop," + find_font() + ",92,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+        "-1,0,0,0,100,100,0,0,1,6,2,2,80,80,520,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    lines, t = [], 0.0
+    for c, w in zip(chunks, weights):
+        dur = w * scale
+        txt = " ".join(c).upper().replace("{", "(").replace("}", ")")
+        # pop-in: start at 70% size, grow to 100% in 150 ms
+        lines.append(
+            f"Dialogue: 0,{ass_time(t)},{ass_time(t + dur)},Pop,,0,0,0,,"
+            "{\\fscx70\\fscy70\\t(0,150,\\fscx100\\fscy100)}" + txt
+        )
+        t += dur
+    out.write_text(header + "\n".join(lines) + "\n", encoding="utf-8")
+
+
+def build_video(visuals, audio, out, narration=""):
     WORK.mkdir(exist_ok=True)
     total = duration(audio) + 0.5
     clips, used = [], set()
@@ -110,16 +156,22 @@ def build_video(visuals, audio, out):
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-i", str(c),
              "-t", f"{seg:.2f}",
-             "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1",
+             "-vf", ("scale=1296:2304:force_original_aspect_ratio=increase,crop=1296:2304,fps=30,setsar=1,"
+                     f"zoompan=z='min(1.0+0.0006*on,1.2)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                     f":d=1:s=1080x1920:fps=30"),
              "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
              "-pix_fmt", "yuv420p", str(s)], check=True)
         segs.append(s)
     lst = WORK / "list.txt"
     lst.write_text("".join(f"file '{s.resolve()}'\n" for s in segs))
+    capfile = WORK / "captions.ass"
+    make_captions(narration, total, capfile)
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
-         "-i", str(audio), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True)
+         "-i", str(audio), "-vf", f"ass={capfile}",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
+        check=True, cwd=str(WORK))
 
 
 def upload(video, meta):
@@ -166,7 +218,7 @@ def main():
     audio = WORK / "voice.mp3"
     make_voice(meta["narration"], audio)
     video = WORK / "final.mp4"
-    build_video(meta["visuals"], audio, video)
+    build_video(meta["visuals"], audio, video, meta["narration"])
     if DRY_RUN:
         print("Dry run: video saved to", video, "(not uploaded, topic not marked used)")
         return
