@@ -903,4 +903,134 @@ def build_story(story, out):
     events = []
     for si, sc in enumerate(scenes):
         c_a = int(round(sc["start"] * 100))
-        c_b = total_cs if si == len(scenes) - 1 else int(round(
+        c_b = total_cs if si == len(scenes) - 1 else int(round(scenes[si + 1]["start"] * 100))
+        events += bg_events(sc["setting"], c_a, c_b, random.Random(seed + si))
+        if si > 0:
+            events.append(draw_ev(60, c_a, c_a + 45, p_rect(1080, 1920), 0, 0, hexcol("#000000"), extra=r"\fad(0,400)"))
+        for k, ch in enumerate(chars):
+            rnd = random.Random(seed + 100 * si + k)
+            blinks, bt = [], rnd.uniform(1.0, 3.0)
+            while bt < (c_b - c_a) / 100 + 1:
+                blinks.append(bt)
+                bt += rnd.uniform(2.0, 4.2)
+            i = c_a // step
+            while i * step < c_b:
+                c0 = i * step
+                x, walking = xpos(plans[si][k], c0)
+                ln = active_line(sc, c0 / 100)
+                speaking = ln is not None and ln["who"] == k
+                span = 1
+                if not (speaking or walking) and i % 2 == 0 and c0 + 2 * step <= c_b:
+                    _, w2 = xpos(plans[si][k], c0 + step)
+                    ln2 = active_line(sc, (c0 + step) / 100)
+                    if not w2 and not (ln2 is not None and ln2["who"] == k):
+                        span = 2
+                c1 = min(c0 + span * step, c_b)
+                if c1 <= c0:
+                    break
+                rel = (c0 - c_a) / 100
+                partner = ln["who"] if (ln is not None and ln["who"] != k) else (k + 1) % n
+                px, _ = xpos(plans[si][partner], c0)
+                gaze = 1 if px > x else -1
+                tt = (c0 / 100 - ln["start"]) if ln is not None else 0.0
+                lv = levels[i] if speaking else 0.0
+                pose = make_pose(rel, tt, ln, k, speaking, walking, lv, gaze)
+                blink = 0.1 if any(b <= rel < b + 0.16 for b in blinks) else 1.0
+                events += char_events(c0, c1, k, ch, x, s, pose, lv, gaze, blink)
+                i += span
+
+    for sc in scenes:
+        for ln in sc["lines"]:
+            groups, cur = [], []
+            for w in ln["text"].split():
+                cur.append(w)
+                if sum(len(x) for x in cur) >= 7 or len(cur) == 2:
+                    groups.append(cur)
+                    cur = []
+            if cur:
+                groups.append(cur)
+            weights = [sum(len(w) + 1 for w in g) for g in groups]
+            scale = (ln["end"] - ln["start"]) / sum(weights)
+            t = ln["start"]
+            col = hexcol(WORD_COLORS[ln["who"] % 3])
+            for g, w in zip(groups, weights):
+                d = w * scale
+                txt = " ".join(g).upper().replace("{", "(").replace("}", ")")
+                events.append(ev(50, t * 100, (t + d) * 100, "Word",
+                                 rf"{{\1c{col}\fscx70\fscy70\t(0,120,\fscx100\fscy100)}}{txt}"))
+                t += d
+    title = story["title"].upper().replace("{", "(").replace("}", ")")
+    events.append(ev(58, 0, 260, "Title", r"{\fscx70\fscy70\t(0,200,\fscx100\fscy100)\fad(0,300)}" + title))
+    events.append(draw_ev(55, 0, total_cs, p_rect(1080, 14), 0, 1906, hexcol("#000000"), alpha=0x80))
+    events.append(draw_ev(56, 0, total_cs, p_rect(1080, 14), 0, 1906, hexcol("#FFFFFF"),
+                          extra=rf"\fscx0\t(0,{total_cs * 10},\fscx100)"))
+    (WORK / "captions.ass").write_text(ass_header() + "\n".join(events) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
+         "-i", str(voice), "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
+        check=True, cwd=str(WORK))
+
+
+# ---------------------------------------------------------------- upload + main
+def upload(video, meta):
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+    creds = Credentials(
+        None,
+        refresh_token=os.environ["YT_REFRESH_TOKEN"],
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=os.environ["YT_CLIENT_ID"],
+        client_secret=os.environ["YT_CLIENT_SECRET"],
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+    )
+    yt = build("youtube", "v3", credentials=creds)
+    credit = "\nFootage: Pixabay" if STYLE == "footage" else ""
+    body = {
+        "snippet": {
+            "title": meta["title"][:100],
+            "description": meta["description"] + "\n\n#Shorts" + credit,
+            "tags": meta["tags"],
+            "categoryId": "27",
+        },
+        "status": {
+            "privacyStatus": PRIVACY,
+            "selfDeclaredMadeForKids": MADE_FOR_KIDS,
+            "containsSyntheticMedia": AI_DISCLOSURE,
+        },
+    }
+    req = yt.videos().insert(
+        part="snippet,status", body=body,
+        media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True))
+    resp = None
+    while resp is None:
+        _, resp = req.next_chunk()
+    print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY)
+
+
+def main():
+    topic = pick_topic()
+    print("Topic:", topic)
+    WORK.mkdir(exist_ok=True)
+    video = WORK / "final.mp4"
+    if STYLE == "story":
+        meta = generate_story(topic)
+        print("Title:", meta["title"])
+        build_story(meta, video)
+    else:
+        meta = generate(topic)
+        print("Title:", meta["title"])
+        audio = WORK / "voice.mp3"
+        make_voice(meta["narration"], audio)
+        build_video(meta["visuals"], audio, video, meta["narration"], topic)
+    if DRY_RUN:
+        print("Dry run: video saved to", video, "(not uploaded, topic not marked used)")
+        return
+    upload(video, meta)
+    with open(ROOT / "used.txt", "a") as f:
+        f.write(topic + "\n")
+
+
+if __name__ == "__main__":
+    main()
