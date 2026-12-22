@@ -121,14 +121,35 @@ def detect_items(text):
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-scene.render.engine = "CYCLES"
-scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "6")
-scene.cycles.use_denoising = True
-scene.cycles.max_bounces = 4
-scene.cycles.diffuse_bounces = 2
-scene.cycles.glossy_bounces = 2
-scene.cycles.transmission_bounces = 2
-scene.cycles.transparent_max_bounces = 4
+
+
+def pick_eevee():
+    """EEVEE's name changed between Blender versions, so ask Blender which one it has."""
+    names = [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items]
+    for want in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+        if want in names:
+            return want
+    return None
+
+
+_eevee = pick_eevee()
+if _eevee:
+    scene.render.engine = _eevee
+    try:
+        scene.eevee.taa_render_samples = int(os.environ.get("BLENDER_SAMPLES") or "8")
+    except Exception:
+        pass
+    print("RENDER ENGINE:", _eevee)
+else:
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "6")
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 4
+    scene.cycles.diffuse_bounces = 2
+    scene.cycles.glossy_bounces = 2
+    scene.cycles.transmission_bounces = 2
+    scene.cycles.transparent_max_bounces = 4
+    print("RENDER ENGINE: CYCLES (EEVEE not available)")
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.compression = 15
 scene.render.resolution_x = width
