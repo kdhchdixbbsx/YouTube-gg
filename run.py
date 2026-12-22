@@ -7,6 +7,7 @@ GENRE = "funny, wholesome, a little silly"
 MADE_FOR_KIDS = False                   # set True if your audience is mainly children (YouTube rule)
 VOICE = "en-US-AndrewNeural"            # edge-tts voice
 GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
+GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or ""
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
@@ -16,9 +17,46 @@ WORK = ROOT / "work"
 
 
 # ---------------------------------------------------------------- topic + script
+def groq_chat(prompt, json_mode=True):
+    """Send a chat completion request to Groq and log exact HTTP error bodies."""
+    import requests
+    models = [GROQ_MODEL]
+    if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
+        models.append(GROQ_FALLBACK_MODEL)
+
+    last_err = None
+    for model_name in models:
+        payload = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        r = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+            json=payload,
+            timeout=120,
+        )
+        if not r.ok:
+            msg = f"Groq HTTP {r.status_code} (model={model_name}): {r.text}"
+            print(msg)
+            last_err = requests.HTTPError(msg, response=r)
+            if r.status_code == 400 and model_name != models[-1]:
+                continue
+            raise last_err
+
+        data = r.json()
+        text = data["choices"][0]["message"]["content"]
+        text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+        return json.loads(text) if json_mode else text
+
+    raise RuntimeError(f"Groq request failed: {last_err}")
+
+
 def new_premise(recent):
     """Ask Groq for a fresh movie prompt when topics.txt runs out (story mode)."""
-    import requests
     prompt = ("Invent ONE new, original, wholesome, funny movie premise for a 45-second animated short. "
               "One sentence, max 22 words, no brand names, no celebrities. "
               "It must be different from all of these:\n" + "\n".join(recent[-25:]) +
@@ -26,16 +64,8 @@ def new_premise(recent):
     last = None
     for _ in range(3):
         try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                json={"model": GROQ_MODEL, "messages": [{"role": "user", "content": prompt}],
-                      "response_format": {"type": "json_object"}},
-                timeout=120)
-            r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
-            text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-            premise = " ".join(str(json.loads(text)["premise"]).split())
+            parsed = groq_chat(prompt, json_mode=True)
+            premise = " ".join(str(parsed["premise"]).split())
             if premise and premise not in recent:
                 return premise
         except Exception as e:
@@ -59,7 +89,6 @@ def pick_topic():
 
 
 def generate(topic):
-    import requests
     prompt = f"""You write scripts for a YouTube Shorts channel about {NICHE}.
 Topic: {topic}
 Return ONLY a JSON object with these keys:
@@ -68,18 +97,7 @@ Return ONLY a JSON object with these keys:
 "tags": list of 5-8 strings,
 "narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
 "visuals": list of 5 short phrases (1-3 words each) naming the key subject of each part of the story."""
-    r = requests.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-        json={"model": GROQ_MODEL,
-              "messages": [{"role": "user", "content": prompt}],
-              "response_format": {"type": "json_object"}},
-        timeout=120,
-    )
-    r.raise_for_status()
-    text = r.json()["choices"][0]["message"]["content"]
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    return json.loads(text)
+    return groq_chat(prompt, json_mode=True)
 
 
 # ---------------------------------------------------------------- voice
@@ -232,7 +250,6 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
     k0 = (seed // 7) % len(bgs)
     events = []
 
-    # scenes: colored background + keyword badge
     n = max(1, len(labels))
     scene_cs = total_cs / n
     for i in range(n):
@@ -246,7 +263,6 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
         events.append(ev(8, c0, c1, "Badge",
                          r"{\an8\pos(540,200)\fscx60\fscy60\t(0,220,\fscx100\fscy100)}" + label))
 
-    # floating bubbles
     for j in range(9):
         x = 60 + (j * 131) % 940
         r = 18 + (j * 17) % 46
@@ -259,12 +275,10 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
                                   move=f"{x - r},1980,{x - r + drift},{-2 * r - 40},0,{cyc * 10}"))
             s += cyc
 
-    # progress bar
     events.append(draw_ev(9, 0, total_cs, p_rect(1080, 14), 0, 1906, hexcol("#000000"), alpha=0x80))
     events.append(draw_ev(10, 0, total_cs, p_rect(1080, 14), 0, 1906, hexcol("#FFFFFF"),
                           extra=rf"\fscx0\t(0,{total_cs * 10},\fscx100)"))
 
-    # mascot
     cx, cy, R = 540, 830, 280
     events.append(ell_ev(2, 0, total_cs, cx, cy + R + 55, 230, 34, "#000000", alpha=0x90))
     blinks, t = [], rnd.uniform(1.0, 2.5)
@@ -281,7 +295,6 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
         bx, by = cx, cy + 9 * math.sin(sec * 6.9) - 16 * lv
         rx, ry = R * (1 + 0.03 * lv), R * (1 - 0.025 * lv)
 
-        # antenna
         sway = 22 * math.sin(sec * 4.3)
         ax0, ay0 = bx, by - ry + 15
         ax1, ay1 = bx + sway, by - ry - 125
@@ -291,12 +304,10 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
         events.append(draw_ev(3, c0, c1, stem, mx, my, hexcol(body_dark)))
         events.append(ell_ev(4, c0, c1, ax1, ay1 - 24, 34, 34, "#FF4D6D", outline="#8F1D3A", bord=6))
 
-        # body + cheeks
         events.append(ell_ev(5, c0, c1, bx, by, rx, ry, body_c, outline=body_dark, bord=10))
         for sg in (-1, 1):
             events.append(ell_ev(6, c0, c1, bx + sg * 170, by + 75, 46, 28, "#FF5C7A", alpha=0x60))
 
-        # eyes
         blink = 0.08 if any(b <= sec < b + 0.18 for b in blinks) else 1.0
         for sg in (-1, 1):
             ex, ey = bx + sg * 108, by - 60
@@ -306,7 +317,6 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
                 events.append(ell_ev(8, c0, c1, ex + px, ey + py, 30, 34, "#1A1A2E"))
                 events.append(ell_ev(9, c0, c1, ex + px + 10, ey + py - 12, 9, 9, "#FFFFFF"))
 
-        # mouth (opens with the voice)
         mrx, mry = 80 + 22 * lv, 9 + 80 * lv
         events.append(ell_ev(7, c0, c1, bx, by + 105, mrx, mry, "#4A1220", outline="#2B0A12", bord=6))
         if lv > 0.4:
@@ -469,7 +479,6 @@ def clean_story(data):
 
 
 def generate_story(premise):
-    import requests
     prompt = (
         "You write original, wholesome, funny 45-second animated short stories for YouTube Shorts (" + GENRE + ").\n"
         "Movie prompt: " + premise + "\n"
@@ -490,16 +499,7 @@ def generate_story(premise):
     last = None
     for attempt in range(3):
         try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                json={"model": GROQ_MODEL, "messages": [{"role": "user", "content": prompt}],
-                      "response_format": {"type": "json_object"}},
-                timeout=120)
-            r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
-            text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-            data = json.loads(text)
+            data = groq_chat(prompt, json_mode=True)
             chars, scenes = clean_story(data)
             tags = [str(t) for t in (data.get("tags") or [])][:8] or ["shorts", "story", "cartoon"]
             return {"title": str(data.get("title") or premise)[:90],
@@ -700,7 +700,7 @@ def bg_events(setting, c0, c1, rnd):
         R(2, 190, 310, 890, 630, "#F9F9F9")
         for i, col in enumerate(("#E63946", "#457B9D", "#2A9D8F", "#F4A261")):
             R(3, 240, 360 + i * 60, 560 + (i % 2) * 220, 372 + i * 60, col)
-        O(1, 540, 170, 70, 70, "#FFFFFF", )
+        O(1, 540, 170, 70, 70, "#FFFFFF")
         R(2, 536, 120, 544, 175, "#222222")
         R(2, 540, 170, 590, 178, "#222222")
         for x in range(0, 1080, 150):
@@ -911,7 +911,6 @@ def build_story(story, out):
                 events += char_events(c0, c1, k, ch, x, s, pose, lv, gaze, blink)
                 i += span
 
-    # word-by-word captions, colored by speaker
     for sc in scenes:
         for ln in sc["lines"]:
             groups, cur = [], []
