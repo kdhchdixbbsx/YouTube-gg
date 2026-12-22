@@ -11,7 +11,7 @@ on:
       samples:
         description: "Blender Cycles samples"
         type: string
-        default: "12"
+        default: "8"
 permissions:
   contents: write
 concurrency:
@@ -20,7 +20,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,7 +42,7 @@ jobs:
           GROQ_MODEL: ${{ vars.GROQ_MODEL }}
           PRIVACY: ${{ vars.PRIVACY }}
           AI_DISCLOSURE: ${{ vars.AI_DISCLOSURE }}
-          BLENDER_SAMPLES: ${{ inputs.samples || '12' }}
+          BLENDER_SAMPLES: ${{ inputs.samples || '8' }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: python run.py --engine blender
       - name: Save preview video
