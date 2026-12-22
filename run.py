@@ -46,7 +46,7 @@ if len(args) < 2:
 spec_path, out_mp4 = Path(args[0]), Path(args[1])
 spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
-fps = int(spec.get("fps") or 30)
+fps = int(spec.get("fps") or 24)
 duration = float(spec.get("duration") or 10.0)
 total_frames = max(1, int(round(duration * fps)))
 width = int(spec.get("width") or 1080)
@@ -64,7 +64,7 @@ def hex_to_rgba(hex_str, alpha=1.0):
     return (lin(r), lin(g), lin(b), alpha)
 
 
-def make_mat(name, color_hex, roughness=0.6, emission_strength=0.0):
+def make_mat(name, color_hex, roughness=0.55, emission_strength=0.0):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -122,7 +122,7 @@ def detect_items(text):
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
-scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "12")
+scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "8")
 scene.cycles.use_denoising = True
 scene.cycles.max_bounces = 4
 scene.cycles.diffuse_bounces = 2
@@ -142,8 +142,8 @@ scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
 if bg:
-    bg.inputs["Color"].default_value = (0.04, 0.05, 0.09, 1.0)
-    bg.inputs["Strength"].default_value = 0.6
+    bg.inputs["Color"].default_value = (0.05, 0.06, 0.11, 1.0)
+    bg.inputs["Strength"].default_value = 0.7
 
 cam_data = bpy.data.cameras.new("MainCamera")
 cam_data.lens = 36.0
@@ -152,17 +152,17 @@ scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
 
 key_data = bpy.data.lights.new("KeyLight", type="AREA")
-key_data.energy = 420.0
-key_data.color = (1.0, 0.85, 0.62)
-key_data.size = 4.0
+key_data.energy = 450.0
+key_data.color = (1.0, 0.87, 0.66)
+key_data.size = 4.2
 key_obj = bpy.data.objects.new("KeyLight", key_data)
 scene.collection.objects.link(key_obj)
 key_obj.location = (2.5, -3.6, 4.4)
 key_obj.rotation_euler = (Vector((0.0, 0.0, 1.1)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
 
 rim_data = bpy.data.lights.new("RimLight", type="SPOT")
-rim_data.energy = 280.0
-rim_data.color = (1.0, 0.62, 0.35)
+rim_data.energy = 300.0
+rim_data.color = (1.0, 0.65, 0.38)
 rim_data.spot_size = math.radians(75)
 rim_obj = bpy.data.objects.new("RimLight", rim_data)
 scene.collection.objects.link(rim_obj)
@@ -181,20 +181,20 @@ tod_palettes = {
         "floor": "#141926",
         "sky": "#090E1D",
         "sun_color": (0.35, 0.55, 1.0),
-        "sun_energy": 140.0,
+        "sun_energy": 150.0,
         "glow": "#90B8FF",
     },
     "day": {
         "floor": "#354A38",
         "sky": "#4E89AE",
         "sun_color": (1.0, 0.95, 0.82),
-        "sun_energy": 460.0,
+        "sun_energy": 470.0,
         "glow": "#FFF1B8",
     },
 }
 
-floor_mat = make_mat("FloorMat", "#354A38", roughness=0.75)
-sky_mat = make_mat("SkyMat", "#4E89AE", roughness=0.9)
+floor_mat = make_mat("FloorMat", "#354A38", roughness=0.72)
+sky_mat = make_mat("SkyMat", "#4E89AE", roughness=0.88)
 glow_mat = make_mat("GlowMat", "#FFF1B8", roughness=0.2, emission_strength=4.0)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, -0.15))
@@ -207,10 +207,10 @@ sky = bpy.context.active_object
 sky.scale = (16.0, 0.3, 7.0)
 sky.data.materials.append(sky_mat)
 
-# Optional 3D House prop (walls + pitched roof + glowing window)
+# Optional 3D House prop
 house_parts = []
-house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.75)
-roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.7)
+house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.72)
+roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.68)
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.4, 2.2, 1.05))
 h_body = bpy.context.active_object
 h_body.scale = (2.1, 1.7, 2.1)
@@ -228,11 +228,11 @@ h_win.scale = (0.55, 0.08, 0.55)
 h_win.data.materials.append(glow_mat)
 house_parts.append(h_win)
 
-# Optional 3D Car prop (body + cabin + 4 wheels + glowing headlights)
+# Optional 3D Car prop
 car_parts = []
-car_mat = make_mat("CarBodyMat", "#8D2B32", roughness=0.4)
+car_mat = make_mat("CarBodyMat", "#8D2B32", roughness=0.38)
 cabin_mat = make_mat("CarCabinMat", "#1D263B", roughness=0.25)
-wheel_mat = make_mat("CarWheelMat", "#0D0F14", roughness=0.85)
+wheel_mat = make_mat("CarWheelMat", "#0D0F14", roughness=0.82)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.2, 1.3, 0.45))
 c_base = bpy.context.active_object
@@ -248,7 +248,7 @@ car_parts.append(c_cab)
 
 for wx in (1.55, 2.75):
     for wy in (0.8, 1.8):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.22, depth=0.14, location=(wx, wy, 0.22), rotation=(math.radians(90), 0.0, 0.0))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.22, depth=0.14, location=(wx, wy, 0.22), rotation=(math.radians(90), 0.0, 0.0))
         wh = bpy.context.active_object
         wh.data.materials.append(wheel_mat)
         car_parts.append(wh)
@@ -279,33 +279,33 @@ for idx, ch in enumerate(chars[:3]):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.1))
     torso = bpy.context.active_object
     torso.scale = (0.58, 0.34, 0.70)
-    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", ch.get("shirt", "#457B9D"), roughness=0.65))
+    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", ch.get("shirt", "#457B9D"), roughness=0.62))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, -0.02, 1.12))
     jacket = bpy.context.active_object
     jacket.scale = (0.66, 0.40, 0.74)
-    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.55))
+    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.52))
 
     bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.68, radius2=0.34, depth=1.25, location=(x_pos, 0.22, 1.05), rotation=(math.radians(12), 0.0, math.radians(45)))
     cloak = bpy.context.active_object
-    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#161824", roughness=0.8))
+    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#161824", roughness=0.78))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.76))
     head = bpy.context.active_object
     head.scale = (0.52, 0.52, 0.52)
-    head.data.materials.append(make_mat(f"HeadMat_{idx}", ch.get("skin", "#E0AC69"), roughness=0.55))
+    head.data.materials.append(make_mat(f"HeadMat_{idx}", ch.get("skin", "#E0AC69"), roughness=0.52))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.02, 2.05))
     hair = bpy.context.active_object
     hair.scale = (0.58, 0.58, 0.22 if ch.get("hair_style") != "long" else 0.44)
-    hair.data.materials.append(make_mat(f"HairMat_{idx}", ch.get("hair", "#1A1A1A"), roughness=0.7))
+    hair.data.materials.append(make_mat(f"HairMat_{idx}", ch.get("hair", "#1A1A1A"), roughness=0.68))
 
     legs = {}
     for side, lx in (("L", -0.15), ("R", 0.15)):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + lx, 0.0, 0.38))
         leg = bpy.context.active_object
         leg.scale = (0.24, 0.30, 0.74)
-        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.75))
+        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.72))
         legs[side] = leg
 
     arms = {}
@@ -313,11 +313,11 @@ for idx, ch in enumerate(chars[:3]):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ax, 0.0, 1.1))
         arm = bpy.context.active_object
         arm.scale = (0.22, 0.26, 0.66)
-        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", ch.get("shirt", "#457B9D"), roughness=0.65))
+        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", ch.get("shirt", "#457B9D"), roughness=0.62))
         arms[side] = arm
 
     wings = []
-    wing_mat = make_mat(f"WingMat_{idx}", "#F8F9FA", roughness=0.5, emission_strength=0.4)
+    wing_mat = make_mat(f"WingMat_{idx}", "#F8F9FA", roughness=0.45, emission_strength=0.45)
     for side, wx, rot_y in (("L", -0.78, math.radians(-28)), ("R", 0.78, math.radians(28))):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + wx, 0.26, 1.32), rotation=(0.0, rot_y, 0.0))
         wg = bpy.context.active_object
@@ -339,8 +339,16 @@ for idx, ch in enumerate(chars[:3]):
     })
 
 scene_list = scenes or [{"setting": "night", "start": 0.0, "end": duration, "lines": []}]
+cam_presets = [
+    ((0.0, -6.5, 1.95), (0.0, 0.0, 1.35)),
+    ((-1.15, -5.3, 1.82), (-0.35, 0.0, 1.45)),
+    ((1.15, -5.2, 1.85), (0.35, 0.0, 1.40)),
+    ((0.0, -4.5, 1.92), (0.0, 0.0, 1.62)),
+]
+
 for si, sc in enumerate(scene_list):
     f_sc = max(1, min(total_frames, int(round(float(sc.get("start", 0.0)) * fps)) + 1))
+    f_next = max(f_sc + 1, min(total_frames, int(round(float(sc.get("end", duration)) * fps))))
     sc_text = " ".join(
         [str(sc.get("setting") or ""), str(sc.get("time_of_day") or ""), str(spec.get("title") or "")]
         + [str(ln.get("text") or "") for ln in (sc.get("lines") or [])]
@@ -370,19 +378,21 @@ for si, sc in enumerate(scene_list):
         set_hidden([rig["cloak"]], "cloak" not in combined, f_sc)
         set_hidden(rig["wings"], "wings" not in combined, f_sc)
 
-    cam_presets = [
-        ((0.0, -6.6, 1.95), (0.0, 0.0, 1.35)),
-        ((-1.2, -5.4, 1.80), (-0.4, 0.0, 1.45)),
-        ((1.2, -5.2, 1.85), (0.4, 0.0, 1.40)),
-        ((0.0, -4.4, 1.90), (0.0, 0.0, 1.65)),
-    ]
     c_loc, c_tgt = cam_presets[si % len(cam_presets)]
     cam_obj.location = c_loc
     cam_obj.rotation_euler = (Vector(c_tgt) - Vector(c_loc)).to_track_quat("-Z", "Y").to_euler()
     cam_obj.keyframe_insert(data_path="location", frame=f_sc)
     cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_sc)
 
-for rig in char_rigs:
+    # Subtle cinematic push-in across each scene
+    drift_loc = (c_loc[0] * 0.92, c_loc[1] + 0.35, c_loc[2])
+    cam_obj.location = drift_loc
+    cam_obj.rotation_euler = (Vector(c_tgt) - Vector(drift_loc)).to_track_quat("-Z", "Y").to_euler()
+    cam_obj.keyframe_insert(data_path="location", frame=f_next)
+    cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_next)
+
+# Subtle breathing/alive idle motion across the whole clip
+for idx, rig in enumerate(char_rigs):
     bx = rig["base_x"]
     for part in (rig["torso"], rig["jacket"], rig["cloak"], rig["head"], rig["hair"]) + tuple(rig["wings"]):
         part.location.x = bx + (part.location.x - bx)
@@ -391,6 +401,13 @@ for rig in char_rigs:
     rig["arms"]["R"].location.x = bx + 0.42
     rig["arms"]["L"].keyframe_insert(data_path="location", frame=1)
     rig["arms"]["R"].keyframe_insert(data_path="location", frame=1)
+
+    phase = idx * 6
+    for f in range(1, total_frames + 1, max(1, fps // 2)):
+        bob = 0.03 * math.sin((f + phase) * 0.25)
+        for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.05)):
+            rig[p_name].location.z = base_z + bob
+            rig[p_name].keyframe_insert(data_path="location", frame=f)
 
 for sc in scene_list:
     for ln in sc.get("lines", []):
@@ -401,13 +418,19 @@ for sc in scene_list:
         mid = (f0 + f1) // 2
         act = ln.get("action", "idle")
 
+        # Slight head nod when speaking
+        rig["head"].rotation_euler.x = math.radians(-6)
+        rig["head"].keyframe_insert(data_path="rotation_euler", frame=mid)
+        rig["head"].rotation_euler.x = 0.0
+        rig["head"].keyframe_insert(data_path="rotation_euler", frame=f1)
+
         if act == "jump":
-            for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+            antic = max(1, f0 - 2)
+            for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.05)):
                 obj = rig[p_name]
-                base_z = obj.location.z
-                obj.location.z = base_z
-                obj.keyframe_insert(data_path="location", frame=f0)
-                obj.location.z = base_z + 0.42
+                obj.location.z = base_z - 0.06
+                obj.keyframe_insert(data_path="location", frame=antic)
+                obj.location.z = base_z + 0.48
                 obj.keyframe_insert(data_path="location", frame=mid)
                 obj.location.z = base_z
                 obj.keyframe_insert(data_path="location", frame=f1)
@@ -415,13 +438,13 @@ for sc in scene_list:
             arm = rig["arms"]["R"]
             arm.rotation_euler.y = 0.0
             arm.keyframe_insert(data_path="rotation_euler", frame=f0)
-            arm.rotation_euler.y = math.radians(-140)
+            arm.rotation_euler.y = math.radians(-145)
             arm.keyframe_insert(data_path="rotation_euler", frame=mid)
             arm.rotation_euler.y = 0.0
             arm.keyframe_insert(data_path="rotation_euler", frame=f1)
         elif act == "shake":
             bx = rig["torso"].location.x
-            for step_f, dx in ((f0, -0.16), (mid, 0.16), (f1, 0.0)):
+            for step_f, dx in ((f0, -0.18), (mid, 0.18), (f1, 0.0)):
                 for p_name in ("torso", "jacket", "cloak", "head", "hair"):
                     rig[p_name].location.x = bx + dx
                     rig[p_name].keyframe_insert(data_path="location", frame=step_f)
@@ -675,15 +698,15 @@ def clean_story(data):
         used.add(ch["voice"])
     by_name = {c["name"].lower(): i for i, c in enumerate(chars)}
     scenes = []
-    for si, sc in enumerate((data.get("scenes") or [])[:6]):
+    for si, sc in enumerate((data.get("scenes") or [])[:4]):
         if not isinstance(sc, dict):
             continue
         setting = sc.get("setting") if sc.get("setting") in SETTINGS else SETTINGS[si % len(SETTINGS)]
         lines = []
-        for ln in (sc.get("lines") or [])[:8]:
+        for ln in (sc.get("lines") or [])[:4]:
             if not isinstance(ln, dict):
                 continue
-            text = " ".join(str(ln.get("text") or "").split()[:26])
+            text = " ".join(str(ln.get("text") or "").split()[:18])
             if not text:
                 continue
             who = by_name.get(str(ln.get("who") or "").strip().lower(), len(lines) % len(chars))
@@ -714,18 +737,18 @@ def generate_story(premise):
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap), and optional props (list from: wings, cloak, jacket),\n"
-        "\"scenes\": list of 5 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
+        "\"scenes\": list of 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
         "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket), "
-        "and lines (4 objects with keys who (a character name), text (what they say in funny storybook style, 10-15 words), "
+        "and lines (2 or 3 objects with keys who (a character name), text (what they say in funny storybook style, 8-12 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
         "Honor any time of day, weather, clothing, or objects mentioned in the story prompt across the scenes and characters.\n"
-        "Total spoken words across all scenes must be between 210 and 250. "
-        "Hook viewers immediately in scene one, escalate a silly mix-up across scenes, and land a funny twist ending."
+        "Total spoken words across all scenes must be between 85 and 115. "
+        "Hook viewers immediately in scene one, escalate a silly mix-up quickly, and land a funny twist ending."
     )
     last = None
     for attempt in range(3):
         try:
-            data = groq_chat(prompt, json_mode=True, max_tokens=4096, system_prompt=system_prompt)
+            data = groq_chat(prompt, json_mode=True, max_tokens=2048, system_prompt=system_prompt)
             chars, scenes = clean_story(data)
             prem_items = detect_items(premise)
             prem_tod = detect_time_of_day(premise, scenes[0]["setting"])
@@ -837,25 +860,25 @@ def build_story_audio(chars, scenes, out_wav):
 
     parts, t = [], 0.0
     for si, sc in enumerate(scenes):
-        lead = 0.8 if si == 0 else 0.7
+        lead = 0.65 if si == 0 else 0.55
         sc["start"] = t
         parts.append(sil_file(lead))
         t += lead
         last_idx = len(sc["lines"]) - 1
         for li, ln in enumerate(sc["lines"]):
             if li == last_idx and li > 0:
-                parts.append(sil_file(0.35))
-                t += 0.35
+                parts.append(sil_file(0.25))
+                t += 0.25
             wav = WORK / f"l{si}_{li}.wav"
             d = durations[(si, li)]
             ln["start"], ln["end"] = t, t + d
             parts.append(wav)
             t += d
-            pause = 0.4 if li == last_idx else 0.22
+            pause = 0.3 if li == last_idx else 0.18
             parts.append(sil_file(pause))
             t += pause
-    parts.append(sil_file(0.5))
-    t += 0.5
+    parts.append(sil_file(0.4))
+    t += 0.4
 
     lst = WORK / "parts.txt"
     lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts), encoding="utf-8")
@@ -970,7 +993,7 @@ def build_story(story, out):
     spec_path.write_text(json.dumps({
         "title": story["title"],
         "duration": total,
-        "fps": 30,
+        "fps": 24,
         "width": 1080,
         "height": 1920,
         "characters": chars,
