@@ -13,10 +13,12 @@ PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
 YT_REGION = os.environ.get("YT_REGION") or "US"
+YT_CATEGORY_ID = os.environ.get("YT_CATEGORY_ID") or "23"  # 23 = Comedy, 24 = Entertainment, 27 = Education
 TRENDING_HASHTAG_COUNT = int(os.environ.get("TRENDING_HASHTAG_COUNT") or "4")
 
 ROOT = pathlib.Path(__file__).parent
 WORK = ROOT / "work"
+GENERATED_PREMISES_FILE = ROOT / "generated_premises.txt"
 
 
 # ---------------------------------------------------------------- topic + script
@@ -131,6 +133,8 @@ def new_premise(recent):
             parsed = groq_chat(prompt, json_mode=True, max_tokens=600)
             premise = " ".join(str(parsed["premise"]).split())
             if premise and premise not in recent:
+                with open(GENERATED_PREMISES_FILE, "a", encoding="utf-8") as f:
+                    f.write(premise + "\n")
                 return premise
         except Exception as e:
             last = e
@@ -139,16 +143,19 @@ def new_premise(recent):
 
 
 def pick_topic():
-    topics = [t.strip() for t in (ROOT / "topics.txt").read_text().splitlines() if t.strip()]
+    topics_file = ROOT / "topics.txt"
+    topics = [t.strip() for t in topics_file.read_text(encoding="utf-8").splitlines() if t.strip()] if topics_file.exists() else []
     used_file = ROOT / "used.txt"
-    used_list = [t for t in used_file.read_text().splitlines() if t.strip()] if used_file.exists() else []
+    used_list = [t.strip() for t in used_file.read_text(encoding="utf-8").splitlines() if t.strip()] if used_file.exists() else []
+    gen_list = [t.strip() for t in GENERATED_PREMISES_FILE.read_text(encoding="utf-8").splitlines() if t.strip()] if GENERATED_PREMISES_FILE.exists() else []
+    recent_pool = used_list + gen_list
     used = set(used_list)
     for t in topics:
         if t not in used:
             return t
     if STYLE == "story":
         print("topics.txt is used up - inventing a new movie prompt")
-        return new_premise(used_list)
+        return new_premise(recent_pool)
     sys.exit("No unused topics left in topics.txt - add more.")
 
 
@@ -265,8 +272,10 @@ def caption_events(text, total):
     """Pop-in captions, 3 words at a time, timed evenly across the audio."""
     words = re.findall(r"\S+", text)
     chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+    if not chunks:
+        return []
     weights = [max(1, sum(len(w) for w in c)) for c in chunks]
-    scale = total / sum(weights)
+    scale = total / max(1, sum(weights))
     lines, t = [], 0.0
     for c, w in zip(chunks, weights):
         dur = w * scale
@@ -991,8 +1000,10 @@ def build_story(story, out):
                     cur = []
             if cur:
                 groups.append(cur)
-            weights = [sum(len(w) + 1 for w in g) for g in groups]
-            scale = (ln["end"] - ln["start"]) / sum(weights)
+            if not groups:
+                continue
+            weights = [max(1, sum(len(w) + 1 for w in g)) for g in groups]
+            scale = (ln["end"] - ln["start"]) / max(1, sum(weights))
             t = ln["start"]
             col = hexcol(WORD_COLORS[ln["who"] % 3])
             for g, w in zip(groups, weights):
@@ -1058,7 +1069,9 @@ def fetch_trending_hashtags(region_code=YT_REGION, limit=TRENDING_HASHTAG_COUNT)
 def upload(video, meta):
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
+
     creds = Credentials(
         None,
         refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -1084,7 +1097,7 @@ def upload(video, meta):
             "title": meta["title"][:100],
             "description": f"{meta['description']}\n\n{hashtag_line}{credit}",
             "tags": merged_tags,
-            "categoryId": "27",
+            "categoryId": YT_CATEGORY_ID,
         },
         "status": {
             "privacyStatus": PRIVACY,
@@ -1092,13 +1105,18 @@ def upload(video, meta):
             "containsSyntheticMedia": AI_DISCLOSURE,
         },
     }
-    req = yt.videos().insert(
-        part="snippet,status", body=body,
-        media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True))
-    resp = None
-    while resp is None:
-        _, resp = req.next_chunk()
-    print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY, "| tags:", hashtag_line)
+    try:
+        req = yt.videos().insert(
+            part="snippet,status", body=body,
+            media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True))
+        resp = None
+        while resp is None:
+            _, resp = req.next_chunk()
+        print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY, "| tags:", hashtag_line)
+    except HttpError as e:
+        details = getattr(e, "error_details", None) or e.content
+        print(f"YouTube upload HttpError ({e.resp.status}): {details}")
+        raise
 
 
 def main():
@@ -1120,7 +1138,7 @@ def main():
         print("Dry run: video saved to", video, "(not uploaded, topic not marked used)")
         return
     upload(video, meta)
-    with open(ROOT / "used.txt", "a") as f:
+    with open(ROOT / "used.txt", "a", encoding="utf-8") as f:
         f.write(topic + "\n")
 
 
