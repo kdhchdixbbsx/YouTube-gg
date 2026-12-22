@@ -7,7 +7,7 @@ GENRE = "viral funny TikTok storybook, fast hook, relatable chaos, wholesome pun
 MADE_FOR_KIDS = False                   # set True if your audience is mainly children (YouTube rule)
 VOICE = "en-US-AndrewNeural"            # edge-tts voice
 GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
-GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or ""
+GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or "llama-3.3-70b-versatile"
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
@@ -48,12 +48,17 @@ def _retry_after_seconds(resp, default=12.0):
     return default
 
 
-def groq_chat(prompt, json_mode=True, max_tokens=1400):
+def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
     """Send a chat completion request to Groq, handle 429 rate limits, and retry cleanly."""
     import requests
     models = [GROQ_MODEL]
     if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
         models.append(GROQ_FALLBACK_MODEL)
+
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
 
     last_err = None
     for model_name in models:
@@ -61,7 +66,7 @@ def groq_chat(prompt, json_mode=True, max_tokens=1400):
         for use_json_mode in modes:
             payload = {
                 "model": model_name,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": messages,
                 "max_tokens": max_tokens,
             }
             if use_json_mode:
@@ -100,8 +105,8 @@ def groq_chat(prompt, json_mode=True, max_tokens=1400):
 
             data = r.json()
             msg_obj = (data.get("choices") or [{}])[0].get("message") or {}
-            text = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
-            if not text.strip():
+            text = msg_obj.get("content")
+            if not isinstance(text, str) or not text.strip():
                 last_err = ValueError(f"Empty content from Groq (model={model_name}, json_mode={use_json_mode})")
                 print(last_err)
                 continue
@@ -120,7 +125,7 @@ def new_premise(recent):
     last = None
     for _ in range(3):
         try:
-            parsed = groq_chat(prompt, json_mode=True, max_tokens=400)
+            parsed = groq_chat(prompt, json_mode=True, max_tokens=600)
             premise = " ".join(str(parsed["premise"]).split())
             if premise and premise not in recent:
                 return premise
@@ -153,7 +158,7 @@ Return ONLY a JSON object with these keys:
 "tags": list of 5-8 strings,
 "narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
 "visuals": list of 5 short phrases (1-3 words each) naming the key subject of each part of the story."""
-    return groq_chat(prompt, json_mode=True, max_tokens=1200)
+    return groq_chat(prompt, json_mode=True, max_tokens=1500)
 
 
 # ---------------------------------------------------------------- voice
@@ -539,6 +544,7 @@ def clean_story(data):
 
 
 def generate_story(premise):
+    system_prompt = "You output valid JSON only. Put your entire JSON response directly in the message content."
     prompt = (
         "You write engaging, viral, funny TikTok-style storybook animated stories (" + GENRE + ").\n"
         "Story prompt: " + premise + "\n"
@@ -560,7 +566,7 @@ def generate_story(premise):
     last = None
     for attempt in range(3):
         try:
-            data = groq_chat(prompt, json_mode=True, max_tokens=1400)
+            data = groq_chat(prompt, json_mode=True, max_tokens=4096, system_prompt=system_prompt)
             chars, scenes = clean_story(data)
             tags = [str(t) for t in (data.get("tags") or [])][:8] or ["tiktokstory", "storybook", "funny"]
             return {"title": str(data.get("title") or premise)[:90],
