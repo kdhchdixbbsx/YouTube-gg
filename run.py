@@ -1,4 +1,4 @@
-"""Daily YouTube Shorts 3D pipeline: topic -> 3D story script (Groq) -> voice -> Blender 3D -> upload."""
+"""Daily YouTube Shorts 3D pipeline: custom/generated script -> voice -> Blender 3D -> upload."""
 import argparse, json, logging, os, pathlib, re, shutil, subprocess, sys, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,6 +17,8 @@ YT_CATEGORY_ID = os.environ.get("YT_CATEGORY_ID") or "23"  # 23 = Comedy, 24 = E
 TRENDING_HASHTAG_COUNT = int(os.environ.get("TRENDING_HASHTAG_COUNT") or "4")
 BG_MUSIC = os.environ.get("BG_MUSIC") or ""
 FORCED_TOPIC = os.environ.get("TOPIC") or ""
+CUSTOM_SCRIPT_TEXT = os.environ.get("SCRIPT") or ""
+CUSTOM_SCRIPT_FILE = os.environ.get("SCRIPT_FILE") or ""
 BLENDER_BIN = os.environ.get("BLENDER_BIN") or "blender"
 BLENDER_SCRIPT = os.environ.get("BLENDER_SCRIPT") or ""
 CINEMA_LETTERBOX = (os.environ.get("CINEMA_LETTERBOX") or "false").lower() == "true"
@@ -34,7 +36,7 @@ log = logging.getLogger("shorts-3d-pipeline")
 
 
 BLENDER_INLINE_SCRIPT = r'''
-import json, math, os, random, re, subprocess, sys, tempfile, time
+import json, math, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 import bpy
 from mathutils import Vector
@@ -47,13 +49,13 @@ spec_path, out_mp4 = Path(args[0]), Path(args[1])
 spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
 fps = int(spec.get("fps") or 18)
-duration = max(30.0, min(60.0, float(spec.get("duration") or 38.0)))
+duration = max(30.0, min(60.0, float(spec.get("duration") or 40.0)))
 total_frames = max(1, int(round(duration * fps)))
 width = int(spec.get("width") or 720)
 height = int(spec.get("height") or 1280)
 chars = spec.get("characters") or []
 scenes = spec.get("scenes") or []
-target_budget_sec = float(os.environ.get("BLENDER_TARGET_SECONDS") or (28.0 * 60.0))
+target_budget_sec = float(os.environ.get("BLENDER_TARGET_SECONDS") or (42.0 * 60.0))
 
 
 def hex_to_rgba(hex_str, alpha=1.0):
@@ -84,7 +86,7 @@ def make_mat(name, color_hex, roughness=0.45, metallic=0.0, emission_strength=0.
         if bump_strength > 0.0 and "Normal" in bsdf.inputs:
             tex_coord = nt.nodes.new("ShaderNodeTexCoord")
             noise = nt.nodes.new("ShaderNodeTexNoise")
-            noise.inputs["Scale"].default_value = 28.0
+            noise.inputs["Scale"].default_value = 26.0
             noise.inputs["Detail"].default_value = 4.0
             bump = nt.nodes.new("ShaderNodeBump")
             bump.inputs["Strength"].default_value = bump_strength
@@ -111,7 +113,7 @@ def set_mat_color(mat, color_hex, emission_strength=None, emission_hex=None):
 
 def detect_time_of_day(text, setting):
     t = (text or "").lower()
-    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening", "orange sky")):
+    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening", "orange sky", "gold")):
         return "sunset"
     if any(k in t for k in ("night", "midnight", "moon", "stars", "dark", "reaper", "death")):
         return "night"
@@ -162,7 +164,6 @@ configure_color_management(scene)
 
 
 def pick_eevee():
-    """EEVEE's name changed between Blender versions, so ask Blender which one it has."""
     names = [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items]
     for want in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
         if want in names:
@@ -170,7 +171,7 @@ def pick_eevee():
     return None
 
 
-samples_val = int(os.environ.get("BLENDER_SAMPLES") or "16")
+samples_val = int(os.environ.get("BLENDER_SAMPLES") or "12")
 _eevee = pick_eevee()
 if _eevee:
     scene.render.engine = _eevee
@@ -181,14 +182,14 @@ if _eevee:
     print("RENDER ENGINE:", _eevee, "| SAMPLES:", samples_val, flush=True)
 else:
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = max(8, min(samples_val, 32))
+    scene.cycles.samples = max(6, min(samples_val, 24))
     scene.cycles.use_denoising = True
-    scene.cycles.max_bounces = 4
-    scene.cycles.diffuse_bounces = 2
-    scene.cycles.glossy_bounces = 2
-    scene.cycles.transmission_bounces = 2
-    scene.cycles.transparent_max_bounces = 4
-    print("RENDER ENGINE: CYCLES (EEVEE not available) | SAMPLES:", scene.cycles.samples, flush=True)
+    scene.cycles.max_bounces = 3
+    scene.cycles.diffuse_bounces = 1
+    scene.cycles.glossy_bounces = 1
+    scene.cycles.transmission_bounces = 1
+    scene.cycles.transparent_max_bounces = 3
+    print("RENDER ENGINE: CYCLES | SAMPLES:", scene.cycles.samples, flush=True)
 
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.compression = 15
@@ -207,7 +208,7 @@ if bg:
     bg.inputs["Strength"].default_value = 0.95
 
 cam_data = bpy.data.cameras.new("MainCamera")
-cam_data.lens = 40.0
+cam_data.lens = 38.0
 cam_obj = bpy.data.objects.new("MainCamera", cam_data)
 scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
@@ -512,9 +513,9 @@ for idx, ch in enumerate(chars[:3]):
 scene_list = scenes or [{"setting": "night", "start": 0.0, "end": duration, "lines": []}]
 cam_presets = [
     ((0.0, -5.8, 1.95), (0.0, 0.0, 1.45)),
-    ((-0.85, -3.6, 1.85), (-0.65, 0.0, 1.75)),
-    ((0.85, -3.6, 1.85), (0.65, 0.0, 1.75)),
-    ((0.0, -4.4, 1.15), (0.0, 0.0, 1.68)),
+    ((-1.15, -3.7, 1.90), (-0.55, 0.0, 1.65)),
+    ((1.15, -3.7, 1.90), (0.55, 0.0, 1.65)),
+    ((0.0, -4.3, 1.12), (0.0, 0.0, 1.68)),
 ]
 
 for si, sc in enumerate(scene_list):
@@ -559,7 +560,7 @@ for si, sc in enumerate(scene_list):
     cam_obj.keyframe_insert(data_path="location", frame=f_sc)
     cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_sc)
 
-    drift_loc = (c_loc[0] * 0.88, c_loc[1] + 0.45, c_loc[2] + 0.05)
+    drift_loc = (c_loc[0] * 0.85, c_loc[1] + 0.55, c_loc[2] + 0.08)
     cam_obj.location = drift_loc
     cam_obj.rotation_euler = (Vector(c_tgt) - Vector(drift_loc)).to_track_quat("-Z", "Y").to_euler()
     cam_obj.keyframe_insert(data_path="location", frame=f_next)
@@ -578,77 +579,116 @@ for idx, rig in enumerate(char_rigs):
 
     phase = idx * 6
     for f in range(1, total_frames + 1, max(1, fps // 2)):
-        bob = 0.035 * math.sin((f + phase) * 0.25)
+        wave_t = (f + phase) * 0.25
+        bob = 0.04 * math.sin(wave_t)
         for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.04), ("hood", 1.82)):
             rig[p_name].location.z = base_z + bob
             rig[p_name].keyframe_insert(data_path="location", frame=f)
 
-for sc in scene_list:
-    for ln in sc.get("lines", []):
-        who = int(ln.get("who", 0)) % max(1, len(char_rigs))
-        rig = char_rigs[who]
-        f0 = max(1, int(round(float(ln.get("start", 0.0)) * fps)))
-        f1 = max(f0 + 1, int(round(float(ln.get("end", f0 / fps + 1.0)) * fps)))
-        mid = (f0 + f1) // 2
-        act = ln.get("action", "idle")
+        rig["arms"]["L"].rotation_euler.x = math.radians(10.0 * math.sin(wave_t))
+        rig["arms"]["R"].rotation_euler.x = math.radians(-10.0 * math.sin(wave_t))
+        rig["arms"]["L"].keyframe_insert(data_path="rotation_euler", frame=f)
+        rig["arms"]["R"].keyframe_insert(data_path="rotation_euler", frame=f)
 
-        sp_x = rig["torso"].location.x
-        cu_loc = (sp_x * 0.65, -3.2, 1.88)
-        cu_tgt = (sp_x, 0.0, 1.76)
-        cam_obj.location = cu_loc
-        cam_obj.rotation_euler = (Vector(cu_tgt) - Vector(cu_loc)).to_track_quat("-Z", "Y").to_euler()
-        cam_obj.keyframe_insert(data_path="location", frame=f0)
-        cam_obj.keyframe_insert(data_path="rotation_euler", frame=f0)
+        rig["legs"]["L"].rotation_euler.x = math.radians(-8.0 * math.sin(wave_t))
+        rig["legs"]["R"].rotation_euler.x = math.radians(8.0 * math.sin(wave_t))
+        rig["legs"]["L"].keyframe_insert(data_path="rotation_euler", frame=f)
+        rig["legs"]["R"].keyframe_insert(data_path="rotation_euler", frame=f)
 
-        rig["head"].rotation_euler.x = math.radians(-7)
-        rig["head"].keyframe_insert(data_path="rotation_euler", frame=mid)
-        rig["head"].rotation_euler.x = 0.0
-        rig["head"].keyframe_insert(data_path="rotation_euler", frame=f1)
+        for wi, wg in enumerate(rig["wings"]):
+            flap = math.radians(14.0 * math.sin(wave_t * 1.4 + wi))
+            wg.rotation_euler.y = (math.radians(-30) if wi < 2 else math.radians(30)) + (flap if wi < 2 else -flap)
+            wg.keyframe_insert(data_path="rotation_euler", frame=f)
 
-        if act == "jump":
-            antic = max(1, f0 - 2)
-            for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.04), ("hood", 1.82)):
-                obj = rig[p_name]
-                obj.location.z = base_z - 0.06
-                obj.keyframe_insert(data_path="location", frame=antic)
-                obj.location.z = base_z + 0.52
-                obj.keyframe_insert(data_path="location", frame=mid)
-                obj.location.z = base_z
-                obj.keyframe_insert(data_path="location", frame=f1)
-        elif act == "wave":
-            arm = rig["arms"]["R"]
-            arm.rotation_euler.y = 0.0
-            arm.keyframe_insert(data_path="rotation_euler", frame=f0)
-            arm.rotation_euler.y = math.radians(-145)
-            arm.keyframe_insert(data_path="rotation_euler", frame=mid)
-            arm.rotation_euler.y = 0.0
-            arm.keyframe_insert(data_path="rotation_euler", frame=f1)
-        elif act == "shake":
-            bx = rig["torso"].location.x
-            for step_f, dx in ((f0, -0.20), (mid, 0.20), (f1, 0.0)):
-                for p_name in ("torso", "jacket", "cloak", "head", "hair", "hood"):
-                    rig[p_name].location.x = bx + dx
-                    rig[p_name].keyframe_insert(data_path="location", frame=step_f)
-        elif act == "point":
-            arm = rig["arms"]["R"]
-            arm.rotation_euler.y = math.radians(-85)
-            arm.keyframe_insert(data_path="rotation_euler", frame=mid)
-            arm.rotation_euler.y = 0.0
-            arm.keyframe_insert(data_path="rotation_euler", frame=f1)
-        elif act == "walk":
-            bx = rig["torso"].location.x
-            shift = -0.55 if bx > 0 else 0.55
+for li_global, (sc, ln) in enumerate(
+    (sc, ln) for sc in scene_list for ln in sc.get("lines", [])
+):
+    who = int(ln.get("who", 0)) % max(1, len(char_rigs))
+    rig = char_rigs[who]
+    f0 = max(1, int(round(float(ln.get("start", 0.0)) * fps)))
+    f1 = max(f0 + 1, int(round(float(ln.get("end", f0 / fps + 1.0)) * fps)))
+    mid = (f0 + f1) // 2
+    act = ln.get("action", "idle")
+
+    sp_x = rig["torso"].location.x
+    if li_global % 2 == 0:
+        cu_loc = (sp_x * 0.65, -3.1, 1.88)
+        cu_tgt = (sp_x, 0.0, 1.74)
+    else:
+        cu_loc = (sp_x + (0.85 if sp_x <= 0 else -0.85), -3.6, 1.55)
+        cu_tgt = (sp_x * 0.5, 0.0, 1.45)
+    cam_obj.location = cu_loc
+    cam_obj.rotation_euler = (Vector(cu_tgt) - Vector(cu_loc)).to_track_quat("-Z", "Y").to_euler()
+    cam_obj.keyframe_insert(data_path="location", frame=f0)
+    cam_obj.keyframe_insert(data_path="rotation_euler", frame=f0)
+
+    rig["head"].rotation_euler.x = math.radians(-9)
+    rig["head"].rotation_euler.z = math.radians(8 if li_global % 2 == 0 else -8)
+    rig["head"].keyframe_insert(data_path="rotation_euler", frame=mid)
+    rig["head"].rotation_euler.x = 0.0
+    rig["head"].rotation_euler.z = 0.0
+    rig["head"].keyframe_insert(data_path="rotation_euler", frame=f1)
+
+    if act == "jump":
+        antic = max(1, f0 - 2)
+        for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.04), ("hood", 1.82)):
+            obj = rig[p_name]
+            obj.location.z = base_z - 0.07
+            obj.keyframe_insert(data_path="location", frame=antic)
+            obj.location.z = base_z + 0.55
+            obj.keyframe_insert(data_path="location", frame=mid)
+            obj.location.z = base_z
+            obj.keyframe_insert(data_path="location", frame=f1)
+        rig["arms"]["L"].rotation_euler.y = math.radians(120)
+        rig["arms"]["R"].rotation_euler.y = math.radians(-120)
+        rig["arms"]["L"].keyframe_insert(data_path="rotation_euler", frame=mid)
+        rig["arms"]["R"].keyframe_insert(data_path="rotation_euler", frame=mid)
+        rig["arms"]["L"].rotation_euler.y = 0.0
+        rig["arms"]["R"].rotation_euler.y = 0.0
+        rig["arms"]["L"].keyframe_insert(data_path="rotation_euler", frame=f1)
+        rig["arms"]["R"].keyframe_insert(data_path="rotation_euler", frame=f1)
+    elif act == "wave":
+        arm = rig["arms"]["R"]
+        arm.rotation_euler.y = 0.0
+        arm.keyframe_insert(data_path="rotation_euler", frame=f0)
+        arm.rotation_euler.y = math.radians(-150)
+        arm.keyframe_insert(data_path="rotation_euler", frame=mid)
+        arm.rotation_euler.y = 0.0
+        arm.keyframe_insert(data_path="rotation_euler", frame=f1)
+    elif act == "shake":
+        bx = rig["torso"].location.x
+        for step_f, dx in ((f0, -0.22), (mid, 0.22), (f1, 0.0)):
             for p_name in ("torso", "jacket", "cloak", "head", "hair", "hood"):
-                rig[p_name].location.x = bx + shift
-                rig[p_name].keyframe_insert(data_path="location", frame=f1)
-            rig["arms"]["L"].location.x = bx - 0.42 + shift
-            rig["arms"]["R"].location.x = bx + 0.42 + shift
-            rig["arms"]["L"].keyframe_insert(data_path="location", frame=f1)
-            rig["arms"]["R"].keyframe_insert(data_path="location", frame=f1)
+                rig[p_name].location.x = bx + dx
+                rig[p_name].keyframe_insert(data_path="location", frame=step_f)
+    elif act == "point":
+        arm = rig["arms"]["R"]
+        arm.rotation_euler.y = math.radians(-90)
+        arm.keyframe_insert(data_path="rotation_euler", frame=mid)
+        arm.rotation_euler.y = 0.0
+        arm.keyframe_insert(data_path="rotation_euler", frame=f1)
+    elif act == "walk":
+        bx = rig["torso"].location.x
+        shift = -0.55 if bx > 0 else 0.55
+        for p_name in ("torso", "jacket", "cloak", "head", "hair", "hood"):
+            rig[p_name].location.x = bx + shift
+            rig[p_name].keyframe_insert(data_path="location", frame=f1)
+        rig["arms"]["L"].location.x = bx - 0.42 + shift
+        rig["arms"]["R"].location.x = bx + 0.42 + shift
+        rig["arms"]["L"].keyframe_insert(data_path="location", frame=f1)
+        rig["arms"]["R"].keyframe_insert(data_path="location", frame=f1)
+        rig["legs"]["L"].rotation_euler.x = math.radians(28)
+        rig["legs"]["R"].rotation_euler.x = math.radians(-28)
+        rig["legs"]["L"].keyframe_insert(data_path="rotation_euler", frame=mid)
+        rig["legs"]["R"].keyframe_insert(data_path="rotation_euler", frame=mid)
+        rig["legs"]["L"].rotation_euler.x = 0.0
+        rig["legs"]["R"].rotation_euler.x = 0.0
+        rig["legs"]["L"].keyframe_insert(data_path="rotation_euler", frame=f1)
+        rig["legs"]["R"].keyframe_insert(data_path="rotation_euler", frame=f1)
 
 
 def render_within_budget(tmp_path):
-    """Render frames at high quality while pacing samples/resolution if frame times run long."""
+    """Render frames while pacing samples/resolution if projected runtime nears 45-min budget."""
     start_t = time.monotonic()
     for f in range(1, total_frames + 1):
         scene.frame_set(f)
@@ -666,14 +706,14 @@ def render_within_budget(tmp_path):
                     try:
                         cur = int(scene.eevee.taa_render_samples)
                         if cur > 4:
-                            scene.eevee.taa_render_samples = max(4, cur - 4)
+                            scene.eevee.taa_render_samples = max(4, cur - 3)
                     except Exception:
                         pass
                 else:
                     try:
                         cur = int(scene.cycles.samples)
                         if cur > 4:
-                            scene.cycles.samples = max(4, cur - 4)
+                            scene.cycles.samples = max(4, cur - 3)
                     except Exception:
                         pass
                 if projected_rem > rem_budget * 1.35 and scene.render.resolution_percentage > 75:
@@ -816,7 +856,7 @@ def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
 
 def new_premise(recent):
     """Ask Groq for a fresh 3D story prompt when topics.txt runs out."""
-    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a 35-50 second 3D animated story. "
+    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a 35-55 second 3D animated story. "
               "Start with a scroll-stopping hook and a funny everyday mix-up or dramatic overreaction. "
               "One sentence, max 22 words, no brand names, no celebrities. "
               "It must be different from all of these:\n" + "\n".join(recent[-25:]) +
@@ -873,7 +913,7 @@ HAIRS = ["#12100E", "#E8C547", "#090A0F", "#6B3E26", "#B5532E"]
 
 def detect_time_of_day(text, setting):
     t = (text or "").lower()
-    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening")):
+    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening", "gold")):
         return "sunset"
     if any(k in t for k in ("night", "midnight", "moon", "stars", "dark")):
         return "night"
@@ -901,6 +941,104 @@ def detect_items(text):
         if any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
             found.add(key)
     return found
+
+
+def read_custom_script():
+    """Return raw custom script text if provided via SCRIPT or SCRIPT_FILE."""
+    if CUSTOM_SCRIPT_TEXT.strip():
+        return CUSTOM_SCRIPT_TEXT.strip()
+    if CUSTOM_SCRIPT_FILE.strip():
+        p = pathlib.Path(CUSTOM_SCRIPT_FILE.strip())
+        if not p.is_absolute():
+            p = ROOT / p
+        if p.exists():
+            return p.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def build_story_from_script(script_text):
+    """Turn a user-written script into structured characters and 4 scenes."""
+    sentences = [
+        " ".join(s.split())
+        for s in re.split(r"(?<=[.!?])\s+|\n+", script_text.strip())
+        if len(s.strip()) > 2
+    ]
+    if not sentences:
+        sentences = [script_text.strip()[:120]]
+
+    # Keep spoken length in a 30-60s sweet spot (~95-120 words)
+    selected, word_count = [], 0
+    for s in sentences:
+        words = s.split()
+        if word_count + len(words) > 120 and selected:
+            break
+        selected.append(" ".join(words[:16]))
+        word_count += min(len(words), 16)
+    while word_count < 85 and len(selected) < 12:
+        base = selected[len(selected) % len(sentences)]
+        selected.append(base)
+        word_count += len(base.split())
+
+    lower_blob = script_text.lower()
+    has_reaper = any(k in lower_blob for k in ("death", "reaper", "cloak", "hood", "hourglass", "coffin"))
+    has_angel = any(k in lower_blob for k in ("angel", "wings", "halo", "sword", "book", "sky"))
+
+    chars = [
+        {
+            "name": "Hero", "voice": "m1", "skin": "#E0AC69", "shirt": "#6B9AC4",
+            "pants": "#264653", "hair": "#12100E", "hair_style": "short", "items": [],
+        },
+        {
+            "name": "Shadow" if has_reaper else "Rival",
+            "voice": "m2", "skin": "#12141C" if has_reaper else "#F5CBA7",
+            "shirt": "#12141C", "pants": "#12141C", "hair": "#090A0F",
+            "hair_style": "cap", "items": ["cloak"] if has_reaper else ["jacket"],
+        },
+    ]
+    if has_angel:
+        chars.append({
+            "name": "Angel", "voice": "f1", "skin": "#F5CBA7", "shirt": "#F2CC8F",
+            "pants": "#F2CC8F", "hair": "#E8C547", "hair_style": "long", "items": ["wings"],
+        })
+
+    # Partition lines across 4 scenes
+    num_scenes = 4
+    buckets = [[] for _ in range(num_scenes)]
+    for idx, sent in enumerate(selected):
+        b = min(num_scenes - 1, (idx * num_scenes) // max(1, len(selected)))
+        if len(buckets[b]) >= 3:
+            b = min(num_scenes - 1, b + 1)
+        act_cycle = ("shake", "jump", "point", "wave", "walk", "idle")
+        buckets[b].append({
+            "who": idx % len(chars),
+            "text": sent,
+            "action": act_cycle[idx % len(act_cycle)],
+        })
+
+    scenes = []
+    for si, lines in enumerate(buckets):
+        if not lines:
+            continue
+        blob = " ".join(x["text"] for x in lines)
+        tod = detect_time_of_day(blob + " " + script_text, SETTINGS[si % len(SETTINGS)])
+        if si == 2 and has_angel:
+            tod = "sunset"
+        scenes.append({
+            "setting": SETTINGS[si % len(SETTINGS)],
+            "time_of_day": tod,
+            "items": sorted(detect_items(blob)),
+            "lines": lines,
+        })
+
+    first_line = selected[0]
+    title = first_line[:80].rstrip(".!?") or "Custom 3D Story"
+    return {
+        "title": title,
+        "description": script_text[:260],
+        "tags": ["tiktokstory", "storybook", "3dstory", "animatedstory", "plottwist"],
+        "characters": chars,
+        "scenes": scenes,
+    }
 
 
 def clean_story(data):
@@ -1373,35 +1511,46 @@ def upload(video, meta):
 
 
 def parse_args():
-    global DRY_RUN, PRIVACY, BG_MUSIC, FORCED_TOPIC
+    global DRY_RUN, PRIVACY, BG_MUSIC, FORCED_TOPIC, CUSTOM_SCRIPT_TEXT, CUSTOM_SCRIPT_FILE
     p = argparse.ArgumentParser(description="Daily YouTube Shorts 3D Blender generator & uploader")
     p.add_argument("--dry-run", action="store_true", default=DRY_RUN)
     p.add_argument("--privacy", choices=["private", "unlisted", "public"], default=PRIVACY)
     p.add_argument("--music", default=BG_MUSIC, help="Optional background music audio file")
     p.add_argument("--topic", default=FORCED_TOPIC, help="Override topic selection for a single run")
+    p.add_argument("--script", default=CUSTOM_SCRIPT_TEXT, help="Custom story narration text")
+    p.add_argument("--script-file", default=CUSTOM_SCRIPT_FILE, help="Path to a text file containing a custom script")
     p.add_argument("--engine", choices=["blender"], default="blender")
     args = p.parse_args()
     DRY_RUN = args.dry_run
     PRIVACY = args.privacy
     BG_MUSIC = args.music
     FORCED_TOPIC = args.topic
+    CUSTOM_SCRIPT_TEXT = args.script
+    CUSTOM_SCRIPT_FILE = args.script_file
 
 
 def main():
     parse_args()
-    topic = pick_topic()
-    log.info("Topic: %s", topic)
+    custom_script = read_custom_script()
     WORK.mkdir(exist_ok=True)
     video = WORK / "final.mp4"
-    meta = generate_story(topic)
+    if custom_script:
+        log.info("Using custom script (%d chars)", len(custom_script))
+        meta = build_story_from_script(custom_script)
+        topic_label = meta["title"]
+    else:
+        topic_label = pick_topic()
+        log.info("Topic: %s", topic_label)
+        meta = generate_story(topic_label)
     log.info("Title: %s", meta["title"])
     build_story(meta, video)
     if DRY_RUN:
         log.info("Dry run: video saved to %s (not uploaded, topic not marked used)", video)
         return
     upload(video, meta)
-    with open(ROOT / "used.txt", "a", encoding="utf-8") as f:
-        f.write(topic + "\n")
+    if not custom_script:
+        with open(ROOT / "used.txt", "a", encoding="utf-8") as f:
+            f.write(topic_label + "\n")
 
 
 if __name__ == "__main__":
