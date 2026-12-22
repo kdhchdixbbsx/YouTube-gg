@@ -1,5 +1,5 @@
 """Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> animated video -> upload."""
-import array, hashlib, json, math, os, pathlib, random, re, subprocess, sys
+import array, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
 
 NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"                         # "story" = cartoon people acting out a movie prompt, "cartoon" = talking mascot, "footage" = stock footage
@@ -22,17 +22,34 @@ def _extract_json_obj(text):
         raise ValueError("Empty response content from Groq")
     cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     try:
-        return json.loads(cleaned)
+        parsed = json.loads(cleaned)
     except json.JSONDecodeError:
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end != -1 and end > start:
-            return json.loads(cleaned[start:end + 1])
-        raise
+            parsed = json.loads(cleaned[start:end + 1])
+        else:
+            raise
+    if not isinstance(parsed, dict):
+        raise ValueError("Groq JSON response was not a JSON object")
+    return parsed
 
 
-def groq_chat(prompt, json_mode=True, max_tokens=2500):
-    """Send a chat completion request to Groq, log errors, and retry cleanly."""
+def _retry_after_seconds(resp, default=12.0):
+    ra = resp.headers.get("Retry-After")
+    if ra:
+        try:
+            return max(1.0, min(60.0, float(ra)))
+        except ValueError:
+            pass
+    m = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)s", resp.text, re.I)
+    if m:
+        return max(1.0, min(60.0, float(m.group(1)) + 1.0))
+    return default
+
+
+def groq_chat(prompt, json_mode=True, max_tokens=1400):
+    """Send a chat completion request to Groq, handle 429 rate limits, and retry cleanly."""
     import requests
     models = [GROQ_MODEL]
     if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
@@ -50,16 +67,31 @@ def groq_chat(prompt, json_mode=True, max_tokens=2500):
             if use_json_mode:
                 payload["response_format"] = {"type": "json_object"}
 
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-                json=payload,
-                timeout=120,
-            )
-            if not r.ok:
+            r = None
+            hit_429 = False
+            for rate_try in range(3):
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+                    json=payload,
+                    timeout=120,
+                )
+                if r.status_code == 429:
+                    hit_429 = True
+                    wait_s = _retry_after_seconds(r, default=12.0 * (rate_try + 1))
+                    print(f"Groq HTTP 429 (model={model_name}, json_mode={use_json_mode}) - sleeping {wait_s:.1f}s")
+                    last_err = requests.HTTPError(f"Groq HTTP 429: {r.text}", response=r)
+                    time.sleep(wait_s)
+                    continue
+                hit_429 = False
+                break
+
+            if r is not None and not r.ok:
                 msg = f"Groq HTTP {r.status_code} (model={model_name}, json_mode={use_json_mode}): {r.text}"
                 print(msg)
                 last_err = requests.HTTPError(msg, response=r)
+                if hit_429 and model_name != models[-1]:
+                    break
                 if r.status_code == 400 and "json_validate_failed" in r.text and use_json_mode:
                     continue
                 if r.status_code == 400 and model_name != models[-1]:
@@ -121,7 +153,7 @@ Return ONLY a JSON object with these keys:
 "tags": list of 5-8 strings,
 "narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
 "visuals": list of 5 short phrases (1-3 words each) naming the key subject of each part of the story."""
-    return groq_chat(prompt, json_mode=True, max_tokens=1500)
+    return groq_chat(prompt, json_mode=True, max_tokens=1200)
 
 
 # ---------------------------------------------------------------- voice
@@ -508,7 +540,7 @@ def clean_story(data):
 
 def generate_story(premise):
     prompt = (
-        "You write engaging, viral, funny TikTok-style storybook two-minute animated stories (" + GENRE + ").\n"
+        "You write engaging, viral, funny TikTok-style storybook animated stories (" + GENRE + ").\n"
         "Story prompt: " + premise + "\n"
         "Rules: 2 or 3 original characters, no brand names, no celebrities, no copyrighted characters, "
         "nothing violent, scary or adult. Use punchy, expressive American English storybook dialogue.\n"
@@ -519,16 +551,16 @@ def generate_story(premise):
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap),\n"
-        "\"scenes\": list of 5-6 objects with keys setting (one of " + ", ".join(SETTINGS) + ") and lines "
-        "(4-6 objects with keys who (a character name), text (what they say in funny storybook style, 10-18 words), "
+        "\"scenes\": list of 5 objects with keys setting (one of " + ", ".join(SETTINGS) + ") and lines "
+        "(4 objects with keys who (a character name), text (what they say in funny storybook style, 10-15 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
-        "Total spoken words across all scenes must be between 260 and 310 so the story runs about two minutes. "
+        "Total spoken words across all scenes must be between 210 and 250. "
         "Hook viewers immediately in scene one, escalate a silly mix-up across scenes, and land a funny twist ending."
     )
     last = None
     for attempt in range(3):
         try:
-            data = groq_chat(prompt, json_mode=True, max_tokens=2500)
+            data = groq_chat(prompt, json_mode=True, max_tokens=1400)
             chars, scenes = clean_story(data)
             tags = [str(t) for t in (data.get("tags") or [])][:8] or ["tiktokstory", "storybook", "funny"]
             return {"title": str(data.get("title") or premise)[:90],
