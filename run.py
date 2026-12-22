@@ -7,8 +7,8 @@ NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"
 GENRE = "viral funny TikTok storybook, fast hook, relatable chaos, wholesome punchline"
 MADE_FOR_KIDS = (os.environ.get("MADE_FOR_KIDS") or "false").lower() == "true"
-GROQ_MODEL = os.environ.get("GROQ_MODEL") or "YOUR_ACTIVE_GROQ_MODEL_ID"
-GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or ""
+GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
+GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or "qwen/qwen3.8-27b"
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
@@ -491,8 +491,7 @@ def _retry_after_seconds(resp, default=12.0):
 def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
     """Send a chat completion request to Groq, handle 429 rate limits, and retry cleanly."""
     import requests
-    models = [m for m in [GROQ_MODEL, GROQ_FALLBACK_MODEL] if m and m != "YOUR_ACTIVE_GROQ_MODEL_ID"]
-    models = list(dict.fromkeys(models))
+    models = list(dict.fromkeys([m for m in [GROQ_MODEL, GROQ_FALLBACK_MODEL] if m]))
     if not models:
         raise RuntimeError("No valid Groq model configured. Set GROQ_MODEL or update GROQ_MODEL in run.py.")
 
