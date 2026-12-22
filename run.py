@@ -34,7 +34,7 @@ log = logging.getLogger("shorts-3d-pipeline")
 
 
 BLENDER_INLINE_SCRIPT = r'''
-import json, math, os, random, re, subprocess, sys, tempfile
+import json, math, os, random, re, subprocess, sys, tempfile, time
 from pathlib import Path
 import bpy
 from mathutils import Vector
@@ -46,13 +46,14 @@ if len(args) < 2:
 spec_path, out_mp4 = Path(args[0]), Path(args[1])
 spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
-fps = int(spec.get("fps") or 20)
-duration = float(spec.get("duration") or 10.0)
+fps = int(spec.get("fps") or 18)
+duration = max(30.0, min(60.0, float(spec.get("duration") or 38.0)))
 total_frames = max(1, int(round(duration * fps)))
 width = int(spec.get("width") or 720)
 height = int(spec.get("height") or 1280)
 chars = spec.get("characters") or []
 scenes = spec.get("scenes") or []
+target_budget_sec = float(os.environ.get("BLENDER_TARGET_SECONDS") or (28.0 * 60.0))
 
 
 def hex_to_rgba(hex_str, alpha=1.0):
@@ -64,10 +65,11 @@ def hex_to_rgba(hex_str, alpha=1.0):
     return (lin(r), lin(g), lin(b), alpha)
 
 
-def make_mat(name, color_hex, roughness=0.5, metallic=0.0, emission_strength=0.0, emission_hex=None):
+def make_mat(name, color_hex, roughness=0.45, metallic=0.0, emission_strength=0.0, emission_hex=None, bump_strength=0.08):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
     rgba = hex_to_rgba(color_hex, 1.0)
     em_rgba = hex_to_rgba(emission_hex or color_hex, 1.0)
     if bsdf:
@@ -79,6 +81,17 @@ def make_mat(name, color_hex, roughness=0.5, metallic=0.0, emission_strength=0.0
             bsdf.inputs["Emission Color"].default_value = em_rgba
         if "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = emission_strength
+        if bump_strength > 0.0 and "Normal" in bsdf.inputs:
+            tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+            noise = nt.nodes.new("ShaderNodeTexNoise")
+            noise.inputs["Scale"].default_value = 28.0
+            noise.inputs["Detail"].default_value = 4.0
+            bump = nt.nodes.new("ShaderNodeBump")
+            bump.inputs["Strength"].default_value = bump_strength
+            bump.inputs["Distance"].default_value = 0.015
+            nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
+            nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+            nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
@@ -111,13 +124,13 @@ def detect_items(text):
     t = (text or "").lower()
     found = set()
     mapping = {
-        "wings": ("wing", "wings", "angel", "fly", "flying", "halo"),
+        "wings": ("wing", "wings", "angel", "fly", "flying", "halo", "crown"),
         "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow", "death"),
         "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
-        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop", "school"),
         "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight", "crosswalk"),
         "cake": ("cake", "birthday", "candle", "candles", "party"),
-        "coffin": ("coffin", "casket", "golden", "gold"),
+        "coffin": ("coffin", "casket", "golden coffin"),
         "book": ("book", "scroll", "page", "name", "age"),
         "sword": ("sword", "blade", "golden sword"),
         "hourglass": ("hourglass", "sand", "time", "grain", "grains"),
@@ -132,6 +145,22 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 
 
+def configure_color_management(scn):
+    try:
+        view_prop = scn.view_settings.bl_rna.properties["view_transform"]
+        available = [e.identifier for e in view_prop.enum_items]
+        for pref in ("AgX", "Filmic", "Standard"):
+            if pref in available:
+                scn.view_settings.view_transform = pref
+                break
+        scn.view_settings.exposure = 0.15
+    except Exception:
+        pass
+
+
+configure_color_management(scene)
+
+
 def pick_eevee():
     """EEVEE's name changed between Blender versions, so ask Blender which one it has."""
     names = [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items]
@@ -141,24 +170,25 @@ def pick_eevee():
     return None
 
 
+samples_val = int(os.environ.get("BLENDER_SAMPLES") or "16")
 _eevee = pick_eevee()
 if _eevee:
     scene.render.engine = _eevee
     try:
-        scene.eevee.taa_render_samples = int(os.environ.get("BLENDER_SAMPLES") or "8")
+        scene.eevee.taa_render_samples = samples_val
     except Exception:
         pass
-    print("RENDER ENGINE:", _eevee)
+    print("RENDER ENGINE:", _eevee, "| SAMPLES:", samples_val, flush=True)
 else:
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "6")
+    scene.cycles.samples = max(8, min(samples_val, 32))
     scene.cycles.use_denoising = True
     scene.cycles.max_bounces = 4
     scene.cycles.diffuse_bounces = 2
     scene.cycles.glossy_bounces = 2
     scene.cycles.transmission_bounces = 2
     scene.cycles.transparent_max_bounces = 4
-    print("RENDER ENGINE: CYCLES (EEVEE not available)")
+    print("RENDER ENGINE: CYCLES (EEVEE not available) | SAMPLES:", scene.cycles.samples, flush=True)
 
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.compression = 15
@@ -173,28 +203,28 @@ scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
 if bg:
-    bg.inputs["Color"].default_value = (0.08, 0.09, 0.14, 1.0)
-    bg.inputs["Strength"].default_value = 0.85
+    bg.inputs["Color"].default_value = (0.12, 0.10, 0.18, 1.0)
+    bg.inputs["Strength"].default_value = 0.95
 
 cam_data = bpy.data.cameras.new("MainCamera")
-cam_data.lens = 38.0
+cam_data.lens = 40.0
 cam_obj = bpy.data.objects.new("MainCamera", cam_data)
 scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
 
 key_data = bpy.data.lights.new("KeyLight", type="AREA")
-key_data.energy = 520.0
-key_data.color = (1.0, 0.88, 0.68)
-key_data.size = 4.5
+key_data.energy = 620.0
+key_data.color = (1.0, 0.90, 0.72)
+key_data.size = 4.8
 key_obj = bpy.data.objects.new("KeyLight", key_data)
 scene.collection.objects.link(key_obj)
 key_obj.location = (2.6, -3.5, 4.5)
 key_obj.rotation_euler = (Vector((0.0, 0.0, 1.2)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
 
 rim_data = bpy.data.lights.new("RimLight", type="SPOT")
-rim_data.energy = 360.0
-rim_data.color = (1.0, 0.62, 0.34)
-rim_data.spot_size = math.radians(80)
+rim_data.energy = 460.0
+rim_data.color = (1.0, 0.64, 0.36)
+rim_data.spot_size = math.radians(82)
 rim_obj = bpy.data.objects.new("RimLight", rim_data)
 scene.collection.objects.link(rim_obj)
 rim_obj.location = (-3.2, -2.2, 3.9)
@@ -202,33 +232,32 @@ rim_obj.rotation_euler = (Vector((0.0, 0.0, 1.2)) - rim_obj.location).to_track_q
 
 tod_palettes = {
     "sunset": {
-        "floor": "#4A322B",
-        "sky": "#E06D3B",
-        "sun_color": (1.0, 0.52, 0.22),
-        "sun_energy": 600.0,
+        "floor": "#4D342C",
+        "sky": "#E5733E",
+        "sun_color": (1.0, 0.54, 0.24),
+        "sun_energy": 660.0,
         "glow": "#FFB74D",
     },
     "night": {
-        "floor": "#181E2E",
-        "sky": "#0C1224",
-        "sun_color": (0.45, 0.65, 1.0),
-        "sun_energy": 200.0,
+        "floor": "#1A2033",
+        "sky": "#0D1326",
+        "sun_color": (0.48, 0.68, 1.0),
+        "sun_energy": 240.0,
         "glow": "#FFD54F",
     },
     "day": {
-        "floor": "#3E5640",
-        "sky": "#5FA2CE",
-        "sun_color": (1.0, 0.96, 0.85),
-        "sun_energy": 540.0,
+        "floor": "#415A43",
+        "sky": "#64A8D4",
+        "sun_color": (1.0, 0.96, 0.86),
+        "sun_energy": 580.0,
         "glow": "#FFF59D",
     },
 }
 
-floor_mat = make_mat("FloorMat", "#4A322B", roughness=0.65)
-sky_mat = make_mat("SkyMat", "#E06D3B", roughness=0.85)
-glow_mat = make_mat("GlowMat", "#FFB74D", roughness=0.2, emission_strength=4.5)
-gold_mat = make_mat("GoldMat", "#F5B82E", roughness=0.28, metallic=0.85, emission_strength=0.35)
-dark_metal_mat = make_mat("DarkMetalMat", "#181C24", roughness=0.45, metallic=0.6)
+floor_mat = make_mat("FloorMat", "#4D342C", roughness=0.58, bump_strength=0.12)
+sky_mat = make_mat("SkyMat", "#E5733E", roughness=0.82, bump_strength=0.0)
+glow_mat = make_mat("GlowMat", "#FFB74D", roughness=0.2, emission_strength=4.5, bump_strength=0.0)
+gold_mat = make_mat("GoldMat", "#F5B82E", roughness=0.24, metallic=0.90, emission_strength=0.45, bump_strength=0.04)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, -0.15))
 floor = bpy.context.active_object
@@ -240,10 +269,9 @@ sky = bpy.context.active_object
 sky.scale = (18.0, 0.3, 8.0)
 sky.data.materials.append(sky_mat)
 
-# Building / rooftop backdrop + lit windows
 house_parts = []
-house_mat = make_mat("HouseWallMat", "#6B4436", roughness=0.68)
-roof_mat = make_mat("HouseRoofMat", "#2C3044", roughness=0.62)
+house_mat = make_mat("HouseWallMat", "#6B4436", roughness=0.62, bump_strength=0.14)
+roof_mat = make_mat("HouseRoofMat", "#2C3044", roughness=0.58, bump_strength=0.10)
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.5, 2.5, 1.25))
 h_body = bpy.context.active_object
 h_body.scale = (2.4, 1.8, 2.5)
@@ -264,11 +292,10 @@ for wx in (-3.1, -2.5, -1.9):
         win.data.materials.append(glow_mat)
         house_parts.append(win)
 
-# Car + street/crosswalk accent
 car_parts = []
-car_mat = make_mat("CarBodyMat", "#2B6CB0", roughness=0.35, metallic=0.25)
-cabin_mat = make_mat("CarCabinMat", "#1A2234", roughness=0.2)
-wheel_mat = make_mat("CarWheelMat", "#0E1015", roughness=0.8)
+car_mat = make_mat("CarBodyMat", "#2B6CB0", roughness=0.30, metallic=0.35, bump_strength=0.03)
+cabin_mat = make_mat("CarCabinMat", "#1A2234", roughness=0.18, bump_strength=0.0)
+wheel_mat = make_mat("CarWheelMat", "#0E1015", roughness=0.78, bump_strength=0.12)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.4, 1.6, 0.45))
 c_base = bpy.context.active_object
@@ -284,7 +311,7 @@ car_parts.append(c_cab)
 
 for wx in (1.7, 3.0):
     for wy in (1.05, 2.15):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=14, radius=0.23, depth=0.14, location=(wx, wy, 0.23), rotation=(math.radians(90), 0.0, 0.0))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.23, depth=0.14, location=(wx, wy, 0.23), rotation=(math.radians(90), 0.0, 0.0))
         wh = bpy.context.active_object
         wh.data.materials.append(wheel_mat)
         car_parts.append(wh)
@@ -296,28 +323,27 @@ for hy in (1.3, 1.9):
     hl.data.materials.append(glow_mat)
     car_parts.append(hl)
 
-# Story props: cake, golden coffin, glowing book, sword, hourglass
 cake_parts = []
-frosting_mat = make_mat("CakeFrostingMat", "#F7FAFC", roughness=0.4)
-candle_mat = make_mat("CandleFlameMat", "#FFD54F", roughness=0.1, emission_strength=6.0)
-bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.55, depth=0.35, location=(0.0, -1.6, 0.85))
+frosting_mat = make_mat("CakeFrostingMat", "#F7FAFC", roughness=0.36, bump_strength=0.06)
+candle_mat = make_mat("CandleFlameMat", "#FFD54F", roughness=0.1, emission_strength=6.0, bump_strength=0.0)
+bpy.ops.mesh.primitive_cylinder_add(vertices=22, radius=0.55, depth=0.35, location=(0.0, -1.6, 0.85))
 c_tier = bpy.context.active_object
 c_tier.data.materials.append(frosting_mat)
 cake_parts.append(c_tier)
 for k in range(6):
     ang = (2.0 * math.pi * k) / 6.0
     cx, cy = 0.32 * math.cos(ang), -1.6 + 0.32 * math.sin(ang)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.03, depth=0.22, location=(cx, cy, 1.12))
+    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.03, depth=0.22, location=(cx, cy, 1.12))
     cndl = bpy.context.active_object
-    cndl.data.materials.append(make_mat(f"CandleMat_{k}", "#63B3ED", roughness=0.4))
+    cndl.data.materials.append(make_mat(f"CandleMat_{k}", "#63B3ED", roughness=0.38, bump_strength=0.04))
     cake_parts.append(cndl)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=8, ring_count=6, radius=0.055, location=(cx, cy, 1.26))
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=8, radius=0.055, location=(cx, cy, 1.26))
     flm = bpy.context.active_object
     flm.data.materials.append(candle_mat)
     cake_parts.append(flm)
 
 coffin_parts = []
-coffin_wood_mat = make_mat("CoffinWoodMat", "#D97706", roughness=0.38, metallic=0.2)
+coffin_wood_mat = make_mat("CoffinWoodMat", "#D97706", roughness=0.34, metallic=0.25, bump_strength=0.10)
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.3, 0.45))
 cf_box = bpy.context.active_object
 cf_box.scale = (0.95, 1.9, 0.65)
@@ -330,8 +356,8 @@ cf_trim.data.materials.append(gold_mat)
 coffin_parts.append(cf_trim)
 
 book_parts = []
-book_cover_mat = make_mat("BookCoverMat", "#B83227", roughness=0.45)
-book_page_mat = make_mat("BookPageMat", "#FFFBEB", roughness=0.6, emission_strength=0.25)
+book_cover_mat = make_mat("BookCoverMat", "#B83227", roughness=0.40, bump_strength=0.08)
+book_page_mat = make_mat("BookPageMat", "#FFFBEB", roughness=0.52, emission_strength=0.3, bump_strength=0.05)
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.8, 1.45))
 bk_cov = bpy.context.active_object
 bk_cov.scale = (0.95, 0.1, 1.2)
@@ -344,7 +370,7 @@ bk_pg.data.materials.append(book_page_mat)
 book_parts.append(bk_pg)
 
 sword_parts = []
-blade_mat = make_mat("SwordBladeMat", "#FFE066", roughness=0.18, metallic=0.9, emission_strength=1.8)
+blade_mat = make_mat("SwordBladeMat", "#FFE066", roughness=0.16, metallic=0.92, emission_strength=2.2, bump_strength=0.02)
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.85, -1.5, 1.5))
 sw_bl = bpy.context.active_object
 sw_bl.scale = (0.12, 0.05, 1.35)
@@ -357,16 +383,16 @@ sw_gd.data.materials.append(gold_mat)
 sword_parts.append(sw_gd)
 
 hourglass_parts = []
-sand_mat = make_mat("SandMat", "#F6AD55", roughness=0.5, emission_strength=0.4)
-bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.48, depth=0.1, location=(0.0, -1.7, 1.0))
+sand_mat = make_mat("SandMat", "#F6AD55", roughness=0.45, emission_strength=0.5, bump_strength=0.06)
+bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.48, depth=0.1, location=(0.0, -1.7, 1.0))
 hg_b = bpy.context.active_object
 hg_b.data.materials.append(gold_mat)
 hourglass_parts.append(hg_b)
-bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.48, depth=0.1, location=(0.0, -1.7, 2.1))
+bpy.ops.mesh.primitive_cylinder_add(vertices=18, radius=0.48, depth=0.1, location=(0.0, -1.7, 2.1))
 hg_t = bpy.context.active_object
 hg_t.data.materials.append(gold_mat)
 hourglass_parts.append(hg_t)
-bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.36, radius2=0.04, depth=0.45, location=(0.0, -1.7, 1.32))
+bpy.ops.mesh.primitive_cone_add(vertices=18, radius1=0.36, radius2=0.04, depth=0.45, location=(0.0, -1.7, 1.32))
 hg_s = bpy.context.active_object
 hg_s.data.materials.append(sand_mat)
 hourglass_parts.append(hg_s)
@@ -399,29 +425,29 @@ for idx, ch in enumerate(chars[:3]):
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.1))
     torso = bpy.context.active_object
     torso.scale = (0.60, 0.35, 0.72)
-    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.55))
+    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.50, bump_strength=0.08))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, -0.02, 1.12))
     jacket = bpy.context.active_object
     jacket.scale = (0.68, 0.42, 0.76)
-    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.48))
+    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.44, bump_strength=0.09))
 
-    bpy.ops.mesh.primitive_cone_add(vertices=6, radius1=0.72, radius2=0.36, depth=1.35, location=(x_pos, 0.16, 1.05), rotation=(math.radians(10), 0.0, math.radians(30)))
+    bpy.ops.mesh.primitive_cone_add(vertices=8, radius1=0.72, radius2=0.36, depth=1.35, location=(x_pos, 0.16, 1.05), rotation=(math.radians(10), 0.0, math.radians(30)))
     cloak = bpy.context.active_object
-    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#11131A", roughness=0.75))
+    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#11131A", roughness=0.70, bump_strength=0.12))
 
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=0.42, location=(x_pos, 0.04, 1.82))
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=0.42, location=(x_pos, 0.04, 1.82))
     hood = bpy.context.active_object
     hood.scale = (1.05, 1.1, 1.12)
-    hood.data.materials.append(make_mat(f"HoodMat_{idx}", "#0D0F15", roughness=0.78))
+    hood.data.materials.append(make_mat(f"HoodMat_{idx}", "#0D0F15", roughness=0.72, bump_strength=0.12))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.76))
     head = bpy.context.active_object
     head.scale = (0.52, 0.52, 0.52)
-    head.data.materials.append(make_mat(f"HeadMat_{idx}", "#090A0E" if is_reaper else ch.get("skin", "#E0AC69"), roughness=0.48))
+    head.data.materials.append(make_mat(f"HeadMat_{idx}", "#090A0E" if is_reaper else ch.get("skin", "#E0AC69"), roughness=0.42, bump_strength=0.05))
 
     hair_parts = []
-    hair_mat = make_mat(f"HairMat_{idx}", "#111217" if is_reaper else ch.get("hair", "#1A1A1A"), roughness=0.62)
+    hair_mat = make_mat(f"HairMat_{idx}", "#111217" if is_reaper else ch.get("hair", "#1A1A1A"), roughness=0.55, bump_strength=0.10)
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.03, 2.04))
     hair = bpy.context.active_object
     hair.scale = (0.58, 0.58, 0.24 if ch.get("hair_style") != "long" else 0.48)
@@ -439,14 +465,14 @@ for idx, ch in enumerate(chars[:3]):
     if is_angel:
         bpy.ops.mesh.primitive_torus_add(major_radius=0.34, minor_radius=0.04, location=(x_pos, 0.0, 2.38))
         halo = bpy.context.active_object
-        halo.data.materials.append(make_mat(f"HaloMat_{idx}", "#FFD54F", roughness=0.2, emission_strength=3.5))
+        halo.data.materials.append(make_mat(f"HaloMat_{idx}", "#FFD54F", roughness=0.2, emission_strength=4.0, bump_strength=0.02))
 
     legs = {}
     for side, lx in (("L", -0.15), ("R", 0.15)):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + lx, 0.0, 0.38))
         leg = bpy.context.active_object
         leg.scale = (0.24, 0.30, 0.74)
-        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.7))
+        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.66, bump_strength=0.08))
         legs[side] = leg
 
     arms = {}
@@ -454,13 +480,13 @@ for idx, ch in enumerate(chars[:3]):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ax, 0.0, 1.1))
         arm = bpy.context.active_object
         arm.scale = (0.22, 0.26, 0.66)
-        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.58))
+        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.52, bump_strength=0.07))
         arms[side] = arm
 
     wings = []
-    wing_mat = make_mat(f"WingMat_{idx}", "#1A1B22" if is_reaper else "#FFFBEB", roughness=0.4, emission_strength=0.15 if is_reaper else 0.7)
+    wing_mat = make_mat(f"WingMat_{idx}", "#1A1B22" if is_reaper else "#FFFBEB", roughness=0.36, emission_strength=0.15 if is_reaper else 0.8, bump_strength=0.06)
     for side, wx, rot_y in (("L", -0.75, math.radians(-30)), ("R", 0.75, math.radians(30))):
-        for layer_i, (ly, lz, lscale) in enumerate(((0.24, 1.42, 1.0), (0.28, 1.18, 0.82))):
+        for ly, lz, lscale in ((0.24, 1.42, 1.0), (0.28, 1.18, 0.82)):
             bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + wx, ly, lz), rotation=(0.0, rot_y, 0.0))
             wg = bpy.context.active_object
             wg.scale = (0.95 * lscale, 0.07, 0.32 * lscale)
@@ -468,8 +494,8 @@ for idx, ch in enumerate(chars[:3]):
             wings.append(wg)
 
     eye_col = "#FF2A2A" if is_reaper else "#FFFFFF"
-    eye_em = 4.0 if is_reaper else 0.6
-    eye_mat = make_mat(f"EyeMat_{idx}", eye_col, roughness=0.2, emission_strength=eye_em)
+    eye_em = 4.5 if is_reaper else 0.6
+    eye_mat = make_mat(f"EyeMat_{idx}", eye_col, roughness=0.2, emission_strength=eye_em, bump_strength=0.0)
     for ox in (-0.11, 0.11):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ox, -0.27, 1.79))
         eye = bpy.context.active_object
@@ -620,17 +646,69 @@ for sc in scene_list:
             rig["arms"]["L"].keyframe_insert(data_path="location", frame=f1)
             rig["arms"]["R"].keyframe_insert(data_path="location", frame=f1)
 
+
+def render_within_budget(tmp_path):
+    """Render frames at high quality while pacing samples/resolution if frame times run long."""
+    start_t = time.monotonic()
+    for f in range(1, total_frames + 1):
+        scene.frame_set(f)
+        scene.render.filepath = str(tmp_path / f"frame_{f:04d}.png")
+        bpy.ops.render.render(write_still=True)
+
+        elapsed = time.monotonic() - start_t
+        rem_frames = total_frames - f
+        rem_budget = max(1.0, target_budget_sec - elapsed)
+        if rem_frames > 0:
+            avg_per_frame = elapsed / max(1, f)
+            projected_rem = avg_per_frame * rem_frames
+            if projected_rem > rem_budget:
+                if _eevee:
+                    try:
+                        cur = int(scene.eevee.taa_render_samples)
+                        if cur > 4:
+                            scene.eevee.taa_render_samples = max(4, cur - 4)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        cur = int(scene.cycles.samples)
+                        if cur > 4:
+                            scene.cycles.samples = max(4, cur - 4)
+                    except Exception:
+                        pass
+                if projected_rem > rem_budget * 1.35 and scene.render.resolution_percentage > 75:
+                    scene.render.resolution_percentage = max(75, scene.render.resolution_percentage - 15)
+                print(
+                    f"BUDGET PACE @ frame {f}/{total_frames}: elapsed={elapsed:.1f}s "
+                    f"proj_rem={projected_rem:.1f}s budget_rem={rem_budget:.1f}s "
+                    f"res={scene.render.resolution_percentage}%",
+                    flush=True,
+                )
+
+
 with tempfile.TemporaryDirectory() as tmpdir:
     tmp_path = Path(tmpdir)
-    scene.render.filepath = str(tmp_path / "frame_")
-    bpy.ops.render.render(animation=True)
+    render_within_budget(tmp_path)
+    rendered_frames = sorted(tmp_path.glob("frame_*.png"))
+    print("RENDERED PNG FRAMES:", len(rendered_frames), flush=True)
+    if not rendered_frames:
+        raise RuntimeError(f"Blender rendered 0 PNG frames into {tmp_path}")
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([
-        "ffmpeg", "-y", "-loglevel", "error",
-        "-framerate", str(fps), "-i", str(tmp_path / "frame_%04d.png"),
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-pix_fmt", "yuv420p", str(out_mp4),
-    ], check=True)
+    enc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "warning",
+            "-framerate", str(fps), "-i", str(tmp_path / "frame_%04d.png"),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-pix_fmt", "yuv420p", str(out_mp4),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if enc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size == 0:
+        raise RuntimeError(
+            f"Inner ffmpeg failed (rc={enc.returncode}) or wrote empty {out_mp4}: {(enc.stderr or enc.stdout or '').strip()}"
+        )
+    print("WROTE 3D MP4:", out_mp4, out_mp4.stat().st_size, "bytes", flush=True)
 '''
 
 
@@ -738,7 +816,7 @@ def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
 
 def new_premise(recent):
     """Ask Groq for a fresh 3D story prompt when topics.txt runs out."""
-    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a short 3D animated story. "
+    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a 35-50 second 3D animated story. "
               "Start with a scroll-stopping hook and a funny everyday mix-up or dramatic overreaction. "
               "One sentence, max 22 words, no brand names, no celebrities. "
               "It must be different from all of these:\n" + "\n".join(recent[-25:]) +
@@ -808,13 +886,13 @@ def detect_items(text):
     t = (text or "").lower()
     found = set()
     mapping = {
-        "wings": ("wing", "wings", "angel", "fly", "flying", "halo"),
+        "wings": ("wing", "wings", "angel", "fly", "flying", "halo", "crown"),
         "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow", "death"),
         "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
-        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop", "school"),
         "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight", "crosswalk"),
         "cake": ("cake", "birthday", "candle", "candles", "party"),
-        "coffin": ("coffin", "casket", "golden", "gold"),
+        "coffin": ("coffin", "casket", "golden coffin"),
         "book": ("book", "scroll", "page", "name", "age"),
         "sword": ("sword", "blade", "golden sword"),
         "hourglass": ("hourglass", "sand", "time", "grain", "grains"),
@@ -866,7 +944,7 @@ def clean_story(data):
         for ln in (sc.get("lines") or [])[:3]:
             if not isinstance(ln, dict):
                 continue
-            text = " ".join(str(ln.get("text") or "").split()[:15])
+            text = " ".join(str(ln.get("text") or "").split()[:16])
             if not text:
                 continue
             who = by_name.get(str(ln.get("who") or "").strip().lower(), len(lines) % len(chars))
@@ -897,18 +975,18 @@ def generate_story(premise):
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap), and optional props (list from: wings, cloak, jacket),\n"
-        "\"scenes\": list of 3 or 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
+        "\"scenes\": list of 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
         "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket, cake, coffin, book, sword, hourglass), "
-        "and lines (2 objects with keys who (a character name), text (what they say in funny storybook style, 8-12 words), "
+        "and lines (2 or 3 objects with keys who (a character name), text (what they say in funny storybook style, 9-14 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
         "Honor any time of day, weather, clothing, or objects mentioned in the story prompt across the scenes and characters.\n"
-        "Total spoken words across all scenes must be between 65 and 90. "
+        "Total spoken words across all scenes must be between 90 and 125 so the video runs roughly 35 to 55 seconds.\n"
         "Hook viewers immediately in scene one, escalate a silly mix-up quickly, and land a funny twist ending."
     )
     last = None
     for attempt in range(3):
         try:
-            data = groq_chat(prompt, json_mode=True, max_tokens=2048, system_prompt=system_prompt)
+            data = groq_chat(prompt, json_mode=True, max_tokens=2400, system_prompt=system_prompt)
             chars, scenes = clean_story(data)
             prem_items = detect_items(premise)
             prem_tod = detect_time_of_day(premise, scenes[0]["setting"])
@@ -1040,6 +1118,18 @@ def build_story_audio(chars, scenes, out_wav):
     parts.append(sil_file(0.35))
     t += 0.35
 
+    while t < 30.0 and scenes:
+        pad_sc = scenes[-1]
+        pad_wav = WORK / f"l{len(scenes) - 1}_{len(pad_sc['lines']) - 1}.wav"
+        if pad_wav.exists():
+            d = duration(pad_wav)
+            parts.append(sil_file(0.25))
+            t += 0.25
+            parts.append(pad_wav)
+            t += d
+        else:
+            break
+
     lst = WORK / "parts.txt"
     lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts), encoding="utf-8")
     subprocess.run(
@@ -1141,7 +1231,7 @@ def build_story(story, out):
     raw_voice = WORK / "voice.wav"
     build_story_audio(chars, scenes, raw_voice)
     voice = mix_music_if_configured(raw_voice, WORK / "voice_mixed.wav")
-    total = duration(voice)
+    total = max(30.0, min(60.0, duration(voice)))
     total_cs = int(round(total * 100))
 
     blender_exe = shutil.which(BLENDER_BIN) or (BLENDER_BIN if os.path.isfile(BLENDER_BIN) else None)
@@ -1154,7 +1244,7 @@ def build_story(story, out):
     spec_path.write_text(json.dumps({
         "title": story["title"],
         "duration": total,
-        "fps": 20,
+        "fps": 18,
         "width": 720,
         "height": 1280,
         "characters": chars,
@@ -1177,7 +1267,8 @@ def build_story(story, out):
 
     mux_cmd = [
         "ffmpeg", "-y", "-loglevel", "warning", "-i", str(raw_3d), "-i", str(voice),
-        "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-t", f"{total:.2f}",
+        "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out),
     ]
     try:
