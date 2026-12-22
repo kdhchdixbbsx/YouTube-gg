@@ -18,6 +18,8 @@ WORK = ROOT / "work"
 
 # ---------------------------------------------------------------- topic + script
 def _extract_json_obj(text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Empty response content from Groq")
     cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
     try:
         return json.loads(cleaned)
@@ -30,7 +32,7 @@ def _extract_json_obj(text):
 
 
 def groq_chat(prompt, json_mode=True):
-    """Send a chat completion request to Groq, log errors, and retry on JSON validation failures."""
+    """Send a chat completion request to Groq, log errors, and retry cleanly."""
     import requests
     models = [GROQ_MODEL]
     if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
@@ -64,7 +66,12 @@ def groq_chat(prompt, json_mode=True):
                 raise last_err
 
             data = r.json()
-            text = data["choices"][0]["message"]["content"]
+            msg_obj = (data.get("choices") or [{}])[0].get("message") or {}
+            text = msg_obj.get("content") or msg_obj.get("reasoning_content") or ""
+            if not text.strip():
+                last_err = ValueError(f"Empty content from Groq (model={model_name}, json_mode={use_json_mode})")
+                print(last_err)
+                continue
             return _extract_json_obj(text) if json_mode else text
 
     raise RuntimeError(f"Groq request failed: {last_err}")
@@ -961,69 +968,4 @@ def build_story(story, out):
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
          "-i", str(voice), "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK))
-
-
-# ---------------------------------------------------------------- upload + main
-def upload(video, meta):
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
-    creds = Credentials(
-        None,
-        refresh_token=os.environ["YT_REFRESH_TOKEN"],
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=os.environ["YT_CLIENT_ID"],
-        client_secret=os.environ["YT_CLIENT_SECRET"],
-        scopes=["https://www.googleapis.com/auth/youtube.upload"],
-    )
-    yt = build("youtube", "v3", credentials=creds)
-    credit = "\nFootage: Pixabay" if STYLE == "footage" else ""
-    body = {
-        "snippet": {
-            "title": meta["title"][:100],
-            "description": meta["description"] + "\n\n#Shorts" + credit,
-            "tags": meta["tags"],
-            "categoryId": "27",
-        },
-        "status": {
-            "privacyStatus": PRIVACY,
-            "selfDeclaredMadeForKids": MADE_FOR_KIDS,
-            "containsSyntheticMedia": AI_DISCLOSURE,
-        },
-    }
-    req = yt.videos().insert(
-        part="snippet,status", body=body,
-        media_body=MediaFileUpload(str(video), chunksize=-1, resumable=True))
-    resp = None
-    while resp is None:
-        _, resp = req.next_chunk()
-    print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY)
-
-
-def main():
-    topic = pick_topic()
-    print("Topic:", topic)
-    WORK.mkdir(exist_ok=True)
-    video = WORK / "final.mp4"
-    if STYLE == "story":
-        meta = generate_story(topic)
-        print("Title:", meta["title"])
-        build_story(meta, video)
-    else:
-        meta = generate(topic)
-        print("Title:", meta["title"])
-        audio = WORK / "voice.mp3"
-        make_voice(meta["narration"], audio)
-        build_video(meta["visuals"], audio, video, meta["narration"], topic)
-    if DRY_RUN:
-        print("Dry run: video saved to", video, "(not uploaded, topic not marked used)")
-        return
-    upload(video, meta)
-    with open(ROOT / "used.txt", "a") as f:
-        f.write(topic + "\n")
-
-
-if __name__ == "__main__":
-    main()
+         "-pix_fmt", "yuv420p",
