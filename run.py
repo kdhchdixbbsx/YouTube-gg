@@ -1,12 +1,11 @@
-"""Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> animated video -> upload."""
-import argparse, array, hashlib, json, logging, math, os, pathlib, random, re, shutil, subprocess, sys, time
+"""Daily YouTube Shorts 3D pipeline: topic -> 3D story script (Groq) -> voice -> Blender 3D -> upload."""
+import argparse, json, logging, os, pathlib, re, shutil, subprocess, sys, time
 from collections import Counter
 
 NICHE = "viral funny TikTok-style storybook twists"
-STYLE = os.environ.get("STYLE") or "story"     # "story" | "cartoon" | "footage"
+STYLE = "story"
 GENRE = "viral funny TikTok storybook, fast hook, relatable chaos, wholesome punchline"
 MADE_FOR_KIDS = (os.environ.get("MADE_FOR_KIDS") or "false").lower() == "true"
-VOICE = os.environ.get("VOICE") or "en-US-AndrewNeural"
 GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
 GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or "llama-3.3-70b-versatile"
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
@@ -17,7 +16,6 @@ YT_CATEGORY_ID = os.environ.get("YT_CATEGORY_ID") or "23"  # 23 = Comedy, 24 = E
 TRENDING_HASHTAG_COUNT = int(os.environ.get("TRENDING_HASHTAG_COUNT") or "4")
 BG_MUSIC = os.environ.get("BG_MUSIC") or ""
 FORCED_TOPIC = os.environ.get("TOPIC") or ""
-RENDER_ENGINE = (os.environ.get("RENDER_ENGINE") or "blender").lower()
 BLENDER_BIN = os.environ.get("BLENDER_BIN") or "blender"
 BLENDER_SCRIPT = os.environ.get("BLENDER_SCRIPT") or ""
 CINEMA_LETTERBOX = (os.environ.get("CINEMA_LETTERBOX") or "false").lower() == "true"
@@ -31,7 +29,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%H:%M:%S",
 )
-log = logging.getLogger("shorts-pipeline")
+log = logging.getLogger("shorts-3d-pipeline")
 
 
 BLENDER_INLINE_SCRIPT = r'''
@@ -202,7 +200,7 @@ sky = bpy.context.active_object
 sky.scale = (16.0, 0.3, 7.0)
 sky.data.materials.append(sky_mat)
 
-# Optional 3D House prop (walls + pitched roof + glowing window/door)
+# Optional 3D House prop (walls + pitched roof + glowing window)
 house_parts = []
 house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.75)
 roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.7)
@@ -451,7 +449,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
 '''
 
 
-# ---------------------------------------------------------------- topic + script
+# ---------------------------------------------------------------- topic + 3D story script
 def _extract_json_obj(text):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Empty response content from Groq")
@@ -552,8 +550,8 @@ def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
 
 
 def new_premise(recent):
-    """Ask Groq for a fresh movie prompt when topics.txt runs out (story mode)."""
-    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a short animated story. "
+    """Ask Groq for a fresh 3D story prompt when topics.txt runs out."""
+    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a short 3D animated story. "
               "Start with a scroll-stopping hook and a funny everyday mix-up or dramatic overreaction. "
               "One sentence, max 22 words, no brand names, no celebrities. "
               "It must be different from all of these:\n" + "\n".join(recent[-25:]) +
@@ -586,339 +584,11 @@ def pick_topic():
     for t in topics:
         if t not in used:
             return t
-    if STYLE == "story":
-        log.info("topics.txt is used up - inventing a new movie prompt")
-        return new_premise(recent_pool)
-    sys.exit("No unused topics left in topics.txt - add more.")
+    log.info("topics.txt is used up - inventing a new 3D story prompt")
+    return new_premise(recent_pool)
 
 
-def generate(topic):
-    prompt = f"""You write scripts for a channel about {NICHE}.
-Topic: {topic}
-Return ONLY a JSON object with these keys:
-"title": max 90 characters, no hashtags,
-"description": 2-3 sentences,
-"tags": list of 5-8 strings,
-"narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
-"visuals": list of 5 short phrases (1-3 words each) naming the key subject of each part of the story."""
-    return groq_chat(prompt, json_mode=True, max_tokens=1500)
-
-
-# ---------------------------------------------------------------- voice & audio mix
-def make_voice(text, out):
-    try:
-        import asyncio, edge_tts
-        asyncio.run(edge_tts.Communicate(text, VOICE).save(str(out)))
-        if out.stat().st_size == 0:
-            raise RuntimeError("empty audio")
-    except Exception as e:
-        log.warning("edge-tts failed, falling back to gTTS: %s", e)
-        from gtts import gTTS
-        gTTS(text, lang="en", tld="com").save(str(out))
-
-
-def duration(path):
-    out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=nw=1:nk=1", str(path)])
-    return float(out)
-
-
-def mix_music_if_configured(voice_path, out_path, music_gain=0.14):
-    """Optionally mix a background music track under the voiceover."""
-    music_path = pathlib.Path(BG_MUSIC) if BG_MUSIC else None
-    if not music_path or not music_path.exists():
-        return voice_path
-    dur = duration(voice_path)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-i", str(voice_path),
-            "-stream_loop", "-1", "-i", str(music_path),
-            "-filter_complex",
-            f"[1:a]volume={music_gain},afade=t=out:st={max(0.0, dur - 1.2):.2f}:d=1.2[bg];"
-            f"[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-            "-map", "[aout]", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(out_path),
-        ],
-        check=True,
-    )
-    return out_path
-
-
-# ---------------------------------------------------------------- ASS helpers
-def find_font():
-    if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
-        return "DejaVu Sans"
-    if os.path.exists("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
-        return "Liberation Sans"
-    return "DejaVu Sans"
-
-
-def hexcol(h):
-    h = h.lstrip("#")
-    return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&".upper()
-
-
-def alpha_tag(a):
-    return f"&H{a:02X}&"
-
-
-def cs_time(cs):
-    cs = max(0, int(round(cs)))
-    h, r = divmod(cs, 360000)
-    m, r = divmod(r, 6000)
-    s, c = divmod(r, 100)
-    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
-
-
-def ass_header():
-    font = find_font()
-    return (
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
-        f"Style: Badge,{font},48,&H001A1A22,&H000000FF,&H00E8F1F5,&H00000000,-1,0,0,0,100,100,0,0,3,14,0,8,70,70,150,1\n"
-        f"Style: Word,{font},110,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,9,3,2,60,60,540,1\n"
-        f"Style: Title,{font},76,&H001A1A22,&H000000FF,&H00E8F1F5,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,220,1\n"
-        f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-
-
-def ev(layer, c0, c1, style, text):
-    return f"Dialogue: {layer},{cs_time(c0)},{cs_time(c1)},{style},,0,0,0,,{text}"
-
-
-def draw_ev(layer, c0, c1, path, x, y, color, outline=None, bord=0, alpha=0, move=None, extra=""):
-    pos = rf"\move({move})" if move else rf"\pos({x:.0f},{y:.0f})"
-    tags = rf"\an7{pos}\p1\1c{color}\1a{alpha_tag(alpha)}\bord{bord}\shad0" + extra
-    if outline:
-        tags += rf"\3c{outline}\3a&H00&"
-    return ev(layer, c0, c1, "Draw", "{" + tags + "}" + path + r"{\p0}")
-
-
-def p_ell(rx, ry):
-    rx, ry, k = max(rx, 1.0), max(ry, 1.0), 0.5523
-    f = lambda v: f"{v:.1f}"
-    return (f"m 0 {f(ry)} "
-            f"b 0 {f(ry*(1-k))} {f(rx*(1-k))} 0 {f(rx)} 0 "
-            f"{f(rx*(1+k))} 0 {f(2*rx)} {f(ry*(1-k))} {f(2*rx)} {f(ry)} "
-            f"{f(2*rx)} {f(ry*(1+k))} {f(rx*(1+k))} {f(2*ry)} {f(rx)} {f(2*ry)} "
-            f"{f(rx*(1-k))} {f(2*ry)} 0 {f(ry*(1+k))} 0 {f(ry)}")
-
-
-def p_rect(w, h):
-    return f"m 0 0 l {w:.0f} 0 {w:.0f} {h:.0f} 0 {h:.0f}"
-
-
-def ell_ev(layer, c0, c1, cx, cy, rx, ry, color, **kw):
-    rx, ry = max(rx, 1.0), max(ry, 1.0)
-    return draw_ev(layer, c0, c1, p_ell(rx, ry), cx - rx, cy - ry, hexcol(color),
-                   outline=hexcol(kw["outline"]) if kw.get("outline") else None,
-                   bord=kw.get("bord", 0), alpha=kw.get("alpha", 0))
-
-
-def letterbox_events(total_cs):
-    if not CINEMA_LETTERBOX:
-        return []
-    return [
-        draw_ev(70, 0, total_cs, p_rect(1080, 320), 0, 0, hexcol("#050608")),
-        draw_ev(70, 0, total_cs, p_rect(1080, 320), 0, 1600, hexcol("#050608")),
-    ]
-
-
-def caption_events(text, total):
-    """Centered pop-in captions timed across the audio."""
-    words = re.findall(r"\S+", text)
-    chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
-    if not chunks:
-        return []
-    weights = [max(1, sum(len(w) for w in c)) for c in chunks]
-    scale = total / max(1, sum(weights))
-    lines, t = [], 0.0
-    for c, w in zip(chunks, weights):
-        dur = w * scale
-        txt = " ".join(c).replace("{", "(").replace("}", ")")
-        lines.append(ev(50, t * 100, (t + dur) * 100, "Pop",
-                        r"{\fscx80\fscy80\t(0,110,\fscx100\fscy100)}" + txt))
-        t += dur
-    return lines
-
-
-# ---------------------------------------------------------------- cartoon animator
-def loudness(audio, step_cs):
-    """Loudness 0..1 for every step_cs/100 seconds of the voice track."""
-    raw = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(audio), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
-        capture_output=True, check=True).stdout
-    a = array.array("h")
-    a.frombytes(raw[:len(raw) // 2 * 2])
-    if sys.byteorder == "big":
-        a.byteswap()
-    n = max(1, int(16000 * step_cs / 100))
-    vals = []
-    for i in range(0, len(a), n):
-        seg = a[i:i + n]
-        vals.append((sum(x * x for x in seg) / len(seg)) ** 0.5)
-    if not vals:
-        return [0.0]
-    ref = sorted(vals)[int(len(vals) * 0.9)] or 1
-    out, prev = [], 0.0
-    for v in vals:
-        x = min(1.0, v / ref)
-        if x < 0.12:
-            x = 0.0
-        prev = 0.5 * prev + 0.5 * x
-        out.append(prev)
-    return out
-
-
-def cartoon_events(total_cs, levels, step_cs, labels, seed):
-    rnd = random.Random(seed)
-    bgs = ["#16192e", "#2b1926", "#13242c", "#261722", "#16261d", "#291d14"]
-    bodies = [("#11131C", "#FF4D4D"), ("#121824", "#4CC9F0"), ("#12201B", "#80ED99"),
-              ("#22121E", "#FF70A6"), ("#1A1326", "#C77DFF")]
-    body_c, eye_glow = bodies[seed % len(bodies)]
-    k0 = (seed // 7) % len(bgs)
-    events = []
-
-    n = max(1, len(labels))
-    scene_cs = total_cs / n
-    for i in range(n):
-        c0 = round(i * scene_cs)
-        c1 = total_cs if i == n - 1 else round((i + 1) * scene_cs)
-        end = c1 if i == n - 1 else min(total_cs, c1 + 35)
-        fade = "" if i == 0 else r"\fad(250,0)"
-        events.append(draw_ev(0, c0, end, p_rect(1080, 1920), 0, 0,
-                              hexcol(bgs[(k0 + i) % len(bgs)]), extra=fade))
-        label = labels[i].upper().replace("{", "(").replace("}", ")")
-        events.append(ev(80, c0, c1, "Badge", label))
-
-    cx, cy, R = 540, 960, 260
-    events.append(ell_ev(2, 0, total_cs, cx, cy + R + 50, 230, 32, "#000000", alpha=0x90))
-    blinks, t = [], rnd.uniform(1.0, 2.5)
-    while t < total_cs / 100:
-        blinks.append(t)
-        t += rnd.uniform(2.2, 4.5)
-
-    for i, lv in enumerate(levels):
-        c0 = i * step_cs
-        if c0 >= total_cs:
-            break
-        c1 = min(c0 + step_cs, total_cs)
-        sec = c0 / 100
-        bx, by = cx, cy + 8 * math.sin(sec * 6.9) - 14 * lv
-        rx, ry = R * (1 + 0.03 * lv), R * (1 - 0.025 * lv)
-
-        events.append(ell_ev(4, c0, c1, bx, by, rx, ry, body_c, outline="#07080C", bord=8))
-        blink = 0.08 if any(b <= sec < b + 0.18 for b in blinks) else 1.0
-        for sg in (-1, 1):
-            ex, ey = bx + sg * 95, by - 40
-            events.append(ell_ev(6, c0, c1, ex, ey, 42, 44 * blink, eye_glow))
-            if blink > 0.5:
-                events.append(ell_ev(7, c0, c1, ex, ey + 2, 16, 18, "#07080C"))
-        mrx, mry = 64 + 18 * lv, 8 + 62 * lv
-        events.append(ell_ev(6, c0, c1, bx, by + 95, mrx, mry, "#07080C"))
-    return events + letterbox_events(total_cs)
-
-
-def build_cartoon(visuals, audio, out, narration, topic):
-    WORK.mkdir(exist_ok=True)
-    mixed = mix_music_if_configured(audio, WORK / "voice_mixed.wav")
-    total = duration(mixed) + 0.5
-    total_cs = int(round(total * 100))
-    step_cs = 10
-    levels = loudness(mixed, step_cs)
-    levels += [0.0] * max(0, total_cs // step_cs + 1 - len(levels))
-    seed = int(hashlib.md5(topic.encode()).hexdigest()[:8], 16)
-    labels = [v.strip() for v in visuals if isinstance(v, str) and v.strip()][:6] or [topic]
-    lines = cartoon_events(total_cs, levels, step_cs, labels, seed) + caption_events(narration, total)
-    (WORK / "captions.ass").write_text(ass_header() + "\n".join(lines) + "\n", encoding="utf-8")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
-         "-i", str(mixed), "-vf", "ass=captions.ass",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK))
-
-
-# ---------------------------------------------------------------- stock footage mode
-def fetch_clip(query, dest, used_ids):
-    import requests
-    r = requests.get(
-        "https://pixabay.com/api/videos/",
-        params={"key": os.environ["PIXABAY_API_KEY"], "q": query, "per_page": 20, "safesearch": "true"},
-        timeout=60,
-    )
-    r.raise_for_status()
-    for v in r.json().get("hits", []):
-        if v["id"] in used_ids:
-            continue
-        vids = v.get("videos", {})
-        pick = None
-        for size in ("medium", "large", "small", "tiny"):
-            if vids.get(size, {}).get("url"):
-                pick = vids[size]["url"]
-                break
-        if not pick:
-            continue
-        data = requests.get(pick, timeout=180)
-        data.raise_for_status()
-        dest.write_bytes(data.content)
-        used_ids.add(v["id"])
-        return True
-    return False
-
-
-def build_footage(visuals, audio, out, narration):
-    WORK.mkdir(exist_ok=True)
-    mixed = mix_music_if_configured(audio, WORK / "voice_mixed.wav")
-    total = duration(mixed) + 0.5
-    clips, used = [], set()
-    for i, q in enumerate(visuals):
-        p = WORK / f"raw{i}.mp4"
-        if fetch_clip(q, p, used):
-            clips.append(p)
-    if not clips:
-        raise RuntimeError("No stock footage found for any search phrase")
-    seg = total / len(clips)
-    segs = []
-    for i, c in enumerate(clips):
-        s = WORK / f"seg{i}.mp4"
-        subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1", "-i", str(c),
-             "-t", f"{seg:.2f}",
-             "-vf", ("scale=1296:2304:force_original_aspect_ratio=increase,crop=1296:2304,fps=30,setsar=1,"
-                     "zoompan=z='min(1.0+0.0006*on,1.2)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                     ":d=1:s=1080x1920:fps=30"),
-             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-             "-pix_fmt", "yuv420p", str(s)], check=True)
-        segs.append(s)
-    lst = WORK / "list.txt"
-    lst.write_text("".join(f"file '{s.resolve()}'\n" for s in segs))
-    (WORK / "captions.ass").write_text(
-        ass_header() + "\n".join(caption_events(narration, total)) + "\n", encoding="utf-8")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
-         "-i", str(mixed), "-vf", "ass=captions.ass",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK))
-
-
-def build_video(visuals, audio, out, narration="", topic=""):
-    if STYLE == "cartoon":
-        build_cartoon(visuals, audio, out, narration, topic)
-    else:
-        build_footage(visuals, audio, out, narration)
-
-
-# ---------------------------------------------------------------- 3D story mode
+# ---------------------------------------------------------------- 3D story setup & audio
 VOICE_MAP = {
     "m1": "en-US-GuyNeural",
     "m2": "en-US-ChristopherNeural",
@@ -1024,7 +694,7 @@ def clean_story(data):
 def generate_story(premise):
     system_prompt = "You output valid JSON only. Put your entire JSON response directly in the message content."
     prompt = (
-        "You write engaging, viral, funny TikTok-style storybook animated stories (" + GENRE + ").\n"
+        "You write engaging, viral, funny TikTok-style storybook 3D animated stories (" + GENRE + ").\n"
         "Story prompt: " + premise + "\n"
         "Rules: 2 or 3 original characters, no brand names, no celebrities, no copyrighted characters, "
         "nothing violent, scary or adult. Use punchy, expressive American English storybook dialogue.\n"
@@ -1065,6 +735,34 @@ def generate_story(premise):
             last = e
             log.warning("story attempt %d failed: %s", attempt + 1, e)
     raise RuntimeError(f"Could not get a valid story: {last}")
+
+
+def duration(path):
+    out = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(path)])
+    return float(out)
+
+
+def mix_music_if_configured(voice_path, out_path, music_gain=0.14):
+    """Optionally mix a background music track under the voiceover."""
+    music_path = pathlib.Path(BG_MUSIC) if BG_MUSIC else None
+    if not music_path or not music_path.exists():
+        return voice_path
+    dur = duration(voice_path)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(voice_path),
+            "-stream_loop", "-1", "-i", str(music_path),
+            "-filter_complex",
+            f"[1:a]volume={music_gain},afade=t=out:st={max(0.0, dur - 1.2):.2f}:d=1.2[bg];"
+            f"[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            "-map", "[aout]", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(out_path),
+        ],
+        check=True,
+    )
+    return out_path
 
 
 def tts_line(text, voice_key, out_mp3):
@@ -1124,46 +822,84 @@ def build_story_audio(chars, scenes, out_wav):
         sc["end"] = scenes[si + 1]["start"] if si + 1 < len(scenes) else t
 
 
+# ---------------------------------------------------------------- ASS captions & Blender 3D render
+def find_font():
+    if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        return "DejaVu Sans"
+    if os.path.exists("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+        return "Liberation Sans"
+    return "DejaVu Sans"
+
+
+def hexcol(h):
+    h = h.lstrip("#")
+    return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&".upper()
+
+
+def cs_time(cs):
+    cs = max(0, int(round(cs)))
+    h, r = divmod(cs, 360000)
+    m, r = divmod(r, 6000)
+    s, c = divmod(r, 100)
+    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
+
+
+def ass_header():
+    font = find_font()
+    return (
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
+        f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+
+def ev(layer, c0, c1, style, text):
+    return f"Dialogue: {layer},{cs_time(c0)},{cs_time(c1)},{style},,0,0,0,,{text}"
+
+
+def p_rect(w, h):
+    return f"m 0 0 l {w:.0f} 0 {w:.0f} {h:.0f} 0 {h:.0f}"
+
+
+def letterbox_events(total_cs):
+    if not CINEMA_LETTERBOX:
+        return []
+    return [
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,0)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,1600)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
+    ]
+
+
+def caption_events(text, total):
+    """Centered pop-in captions timed across the audio."""
+    words = re.findall(r"\S+", text)
+    chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
+    if not chunks:
+        return []
+    weights = [max(1, sum(len(w) for w in c)) for c in chunks]
+    scale = total / max(1, sum(weights))
+    lines, t = [], 0.0
+    for c, w in zip(chunks, weights):
+        dur = w * scale
+        txt = " ".join(c).replace("{", "(").replace("}", ")")
+        lines.append(ev(50, t * 100, (t + dur) * 100, "Pop",
+                        r"{\fscx80\fscy80\t(0,110,\fscx100\fscy100)}" + txt))
+        t += dur
+    return lines
+
+
 def resolve_blender_script():
     if BLENDER_SCRIPT:
         return pathlib.Path(BLENDER_SCRIPT)
     script_path = WORK / "diorama_gen.py"
     script_path.write_text(BLENDER_INLINE_SCRIPT.lstrip(), encoding="utf-8")
     return script_path
-
-
-def _fallback_story_video(story, voice, total, out):
-    """Fallback 2D story video using ffmpeg + ASS captions when Blender is unavailable."""
-    total_cs = int(round(total * 100))
-    scenes = story.get("scenes") or []
-    n = max(1, len(scenes))
-    scene_cs = total_cs / n
-    bgs = ["#16192e", "#2b1926", "#13242c", "#261722", "#16261d"]
-    seed = int(hashlib.md5((story.get("title") or "story").encode()).hexdigest()[:8], 16)
-    k0 = seed % len(bgs)
-
-    bg_events = []
-    for i, sc in enumerate(scenes):
-        c0 = round(i * scene_cs)
-        c1 = total_cs if i == n - 1 else round((i + 1) * scene_cs)
-        end = c1 if i == n - 1 else min(total_cs, c1 + 35)
-        fade = "" if i == 0 else r"\fad(250,0)"
-        bg_events.append(draw_ev(0, c0, end, p_rect(1080, 1920), 0, 0,
-                               hexcol(bgs[(k0 + i) % len(bgs)]), extra=fade))
-        setting_label = str(sc.get("setting") or f"Scene {i + 1}").upper().replace("{", "(").replace("}", ")")
-        bg_events.append(ev(80, c0, c1, "Badge", setting_label))
-
-    all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc.get("lines") or [])
-    ass_lines = bg_events + caption_events(all_lines_text, total) + letterbox_events(total_cs)
-    (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
-         "-i", str(voice), "-vf", "ass=captions.ass",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK),
-    )
 
 
 def build_story(story, out):
@@ -1177,9 +913,9 @@ def build_story(story, out):
 
     blender_exe = shutil.which(BLENDER_BIN) or (BLENDER_BIN if os.path.isfile(BLENDER_BIN) else None)
     if not blender_exe:
-        log.warning("Blender binary '%s' not found; falling back to ffmpeg story video", BLENDER_BIN)
-        _fallback_story_video(story, voice, total, out)
-        return
+        raise RuntimeError(
+            f"Blender binary '{BLENDER_BIN}' was not found. Install Blender and set BLENDER_BIN or PATH."
+        )
 
     spec_path = WORK / "story_spec.json"
     spec_path.write_text(json.dumps({
@@ -1193,16 +929,10 @@ def build_story(story, out):
     }, indent=2), encoding="utf-8")
     raw_3d = WORK / "render_3d.mp4"
     script_path = resolve_blender_script()
-    try:
-        subprocess.run(
-            [blender_exe, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
-            check=True,
-        )
-    except FileNotFoundError:
-        log.warning("Blender failed to launch ('%s'); falling back to ffmpeg story video", blender_exe)
-        _fallback_story_video(story, voice, total, out)
-        return
-
+    subprocess.run(
+        [blender_exe, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
+        check=True,
+    )
     all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc["lines"])
     ass_lines = caption_events(all_lines_text, total) + letterbox_events(total_cs)
     (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
@@ -1273,7 +1003,6 @@ def upload(video, meta):
 
     trending_tags = fetch_trending_hashtags()
     hashtag_line = " ".join(["#Shorts"] + trending_tags)
-    credit = "\nFootage: Pixabay" if STYLE == "footage" else ""
 
     merged_tags = list(dict.fromkeys(
         [str(t).lstrip("#").strip() for t in (meta.get("tags") or []) if str(t).strip()]
@@ -1284,7 +1013,7 @@ def upload(video, meta):
     body = {
         "snippet": {
             "title": meta["title"][:100],
-            "description": f"{meta['description']}\n\n{hashtag_line}{credit}",
+            "description": f"{meta['description']}\n\n{hashtag_line}",
             "tags": merged_tags,
             "categoryId": YT_CATEGORY_ID,
         },
@@ -1309,21 +1038,18 @@ def upload(video, meta):
 
 
 def parse_args():
-    global STYLE, DRY_RUN, PRIVACY, BG_MUSIC, FORCED_TOPIC, RENDER_ENGINE
-    p = argparse.ArgumentParser(description="Daily YouTube Shorts generator & uploader")
-    p.add_argument("--style", choices=["story", "cartoon", "footage"], default=STYLE)
+    global DRY_RUN, PRIVACY, BG_MUSIC, FORCED_TOPIC
+    p = argparse.ArgumentParser(description="Daily YouTube Shorts 3D Blender generator & uploader")
     p.add_argument("--dry-run", action="store_true", default=DRY_RUN)
     p.add_argument("--privacy", choices=["private", "unlisted", "public"], default=PRIVACY)
     p.add_argument("--music", default=BG_MUSIC, help="Optional background music audio file")
     p.add_argument("--topic", default=FORCED_TOPIC, help="Override topic selection for a single run")
     p.add_argument("--engine", choices=["blender"], default="blender")
     args = p.parse_args()
-    STYLE = args.style
     DRY_RUN = args.dry_run
     PRIVACY = args.privacy
     BG_MUSIC = args.music
     FORCED_TOPIC = args.topic
-    RENDER_ENGINE = args.engine
 
 
 def main():
@@ -1332,16 +1058,9 @@ def main():
     log.info("Topic: %s", topic)
     WORK.mkdir(exist_ok=True)
     video = WORK / "final.mp4"
-    if STYLE == "story":
-        meta = generate_story(topic)
-        log.info("Title: %s", meta["title"])
-        build_story(meta, video)
-    else:
-        meta = generate(topic)
-        log.info("Title: %s", meta["title"])
-        audio = WORK / "voice.mp3"
-        make_voice(meta["narration"], audio)
-        build_video(meta["visuals"], audio, video, meta["narration"], topic)
+    meta = generate_story(topic)
+    log.info("Title: %s", meta["title"])
+    build_story(meta, video)
     if DRY_RUN:
         log.info("Dry run: video saved to %s (not uploaded, topic not marked used)", video)
         return
