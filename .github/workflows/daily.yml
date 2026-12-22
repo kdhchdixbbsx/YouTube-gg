@@ -1,7 +1,7 @@
 name: daily-video
 on:
   schedule:
-    - cron: "0 14,20,2 * * *"   # 3 times a day
+    - cron: "0 */4 * * *"   # every 4 hours
   workflow_dispatch:
     inputs:
       dry_run:
