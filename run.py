@@ -1,9 +1,9 @@
 """Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> animated video -> upload."""
 import array, hashlib, json, math, os, pathlib, random, re, subprocess, sys
 
-NICHE = "surprising science facts"      # <-- change to your niche
+NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"                         # "story" = cartoon people acting out a movie prompt, "cartoon" = talking mascot, "footage" = stock footage
-GENRE = "funny, wholesome, a little silly"
+GENRE = "viral funny TikTok storybook, fast hook, relatable chaos, wholesome punchline"
 MADE_FOR_KIDS = False                   # set True if your audience is mainly children (YouTube rule)
 VOICE = "en-US-AndrewNeural"            # edge-tts voice
 GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
@@ -72,7 +72,8 @@ def groq_chat(prompt, json_mode=True):
 
 def new_premise(recent):
     """Ask Groq for a fresh movie prompt when topics.txt runs out (story mode)."""
-    prompt = ("Invent ONE new, original, wholesome, funny movie premise for a 45-second animated short. "
+    prompt = ("Invent ONE fresh, viral, funny TikTok-style storybook premise for a two-minute animated story. "
+              "Start with a scroll-stopping hook and a funny everyday mix-up or dramatic overreaction. "
               "One sentence, max 22 words, no brand names, no celebrities. "
               "It must be different from all of these:\n" + "\n".join(recent[-25:]) +
               "\nReturn ONLY a JSON object: {\"premise\": \"...\"}")
@@ -104,7 +105,7 @@ def pick_topic():
 
 
 def generate(topic):
-    prompt = f"""You write scripts for a YouTube Shorts channel about {NICHE}.
+    prompt = f"""You write scripts for a channel about {NICHE}.
 Topic: {topic}
 Return ONLY a JSON object with these keys:
 "title": max 90 characters, no hashtags,
@@ -125,7 +126,7 @@ def make_voice(text, out):
     except Exception as e:
         print("edge-tts failed, falling back to gTTS:", e)
         from gtts import gTTS
-        gTTS(text, lang="en").save(str(out))
+        gTTS(text, lang="en", tld="com").save(str(out))
 
 
 def duration(path):
@@ -430,9 +431,13 @@ def build_video(visuals, audio, out, narration="", topic=""):
 
 
 # ---------------------------------------------------------------- story mode: people moving around
-VOICE_MAP = {"m1": "en-US-GuyNeural", "m2": "en-GB-RyanNeural",
-             "f1": "en-US-JennyNeural", "f2": "en-GB-SoniaNeural"}
-GTTS_TLD = {"m1": "com", "m2": "co.uk", "f1": "com.au", "f2": "co.in"}
+VOICE_MAP = {
+    "m1": "en-US-GuyNeural",
+    "m2": "en-US-ChristopherNeural",
+    "f1": "en-US-JennyNeural",
+    "f2": "en-US-AriaNeural",
+}
+GTTS_TLD = {"m1": "com", "m2": "com", "f1": "com", "f2": "com"}
 SETTINGS = ["park", "forest", "street", "room", "space", "beach", "school", "night"]
 ACTIONS = ("idle", "wave", "jump", "shake", "point", "walk")
 HAIR_STYLES = ("short", "long", "cap")
@@ -472,15 +477,15 @@ def clean_story(data):
         used.add(ch["voice"])
     by_name = {c["name"].lower(): i for i, c in enumerate(chars)}
     scenes = []
-    for si, sc in enumerate((data.get("scenes") or [])[:4]):
+    for si, sc in enumerate((data.get("scenes") or [])[:6]):
         if not isinstance(sc, dict):
             continue
         setting = sc.get("setting") if sc.get("setting") in SETTINGS else SETTINGS[si % len(SETTINGS)]
         lines = []
-        for ln in (sc.get("lines") or [])[:6]:
+        for ln in (sc.get("lines") or [])[:8]:
             if not isinstance(ln, dict):
                 continue
-            text = " ".join(str(ln.get("text") or "").split()[:22])
+            text = " ".join(str(ln.get("text") or "").split()[:26])
             if not text:
                 continue
             who = by_name.get(str(ln.get("who") or "").strip().lower(), len(lines) % len(chars))
@@ -495,28 +500,29 @@ def clean_story(data):
 
 def generate_story(premise):
     prompt = (
-        "You write original, wholesome, funny 45-second animated short stories for YouTube Shorts (" + GENRE + ").\n"
-        "Movie prompt: " + premise + "\n"
+        "You write engaging, viral, funny TikTok-style storybook two-minute animated stories (" + GENRE + ").\n"
+        "Story prompt: " + premise + "\n"
         "Rules: 2 or 3 original characters, no brand names, no celebrities, no copyrighted characters, "
-        "nothing violent, scary or adult.\n"
+        "nothing violent, scary or adult. Use punchy, expressive American English storybook dialogue.\n"
         "Return ONLY a JSON object with these keys:\n"
         "\"title\": max 80 characters, no hashtags,\n"
-        "\"description\": 2 sentences,\n"
+        "\"description\": 2-3 sentences,\n"
         "\"tags\": list of 5-8 strings,\n"
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap),\n"
-        "\"scenes\": list of 3-4 objects with keys setting (one of " + ", ".join(SETTINGS) + ") and lines "
-        "(3-5 objects with keys who (a character name), text (what they say, max 14 words), "
+        "\"scenes\": list of 5-6 objects with keys setting (one of " + ", ".join(SETTINGS) + ") and lines "
+        "(4-6 objects with keys who (a character name), text (what they say in funny storybook style, 10-18 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
-        "Total spoken words between 100 and 150. Start with a hook, build a small problem, end with a funny twist."
+        "Total spoken words across all scenes must be between 260 and 310 so the story runs about two minutes. "
+        "Hook viewers immediately in scene one, escalate a silly mix-up across scenes, and land a funny twist ending."
     )
     last = None
     for attempt in range(3):
         try:
             data = groq_chat(prompt, json_mode=True)
             chars, scenes = clean_story(data)
-            tags = [str(t) for t in (data.get("tags") or [])][:8] or ["shorts", "story", "cartoon"]
+            tags = [str(t) for t in (data.get("tags") or [])][:8] or ["tiktokstory", "storybook", "funny"]
             return {"title": str(data.get("title") or premise)[:90],
                     "description": str(data.get("description") or premise),
                     "tags": tags, "characters": chars, "scenes": scenes}
