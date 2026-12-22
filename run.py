@@ -17,8 +17,20 @@ WORK = ROOT / "work"
 
 
 # ---------------------------------------------------------------- topic + script
+def _extract_json_obj(text):
+    cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            return json.loads(cleaned[start:end + 1])
+        raise
+
+
 def groq_chat(prompt, json_mode=True):
-    """Send a chat completion request to Groq and log exact HTTP error bodies."""
+    """Send a chat completion request to Groq, log errors, and retry on JSON validation failures."""
     import requests
     models = [GROQ_MODEL]
     if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
@@ -26,31 +38,34 @@ def groq_chat(prompt, json_mode=True):
 
     last_err = None
     for model_name in models:
-        payload = {
-            "model": model_name,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        modes = [True, False] if json_mode else [False]
+        for use_json_mode in modes:
+            payload = {
+                "model": model_name,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+            if use_json_mode:
+                payload["response_format"] = {"type": "json_object"}
 
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-            json=payload,
-            timeout=120,
-        )
-        if not r.ok:
-            msg = f"Groq HTTP {r.status_code} (model={model_name}): {r.text}"
-            print(msg)
-            last_err = requests.HTTPError(msg, response=r)
-            if r.status_code == 400 and model_name != models[-1]:
-                continue
-            raise last_err
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
+                json=payload,
+                timeout=120,
+            )
+            if not r.ok:
+                msg = f"Groq HTTP {r.status_code} (model={model_name}, json_mode={use_json_mode}): {r.text}"
+                print(msg)
+                last_err = requests.HTTPError(msg, response=r)
+                if r.status_code == 400 and "json_validate_failed" in r.text and use_json_mode:
+                    continue
+                if r.status_code == 400 and model_name != models[-1]:
+                    break
+                raise last_err
 
-        data = r.json()
-        text = data["choices"][0]["message"]["content"]
-        text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-        return json.loads(text) if json_mode else text
+            data = r.json()
+            text = data["choices"][0]["message"]["content"]
+            return _extract_json_obj(text) if json_mode else text
 
     raise RuntimeError(f"Groq request failed: {last_err}")
 
