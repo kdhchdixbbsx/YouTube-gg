@@ -7,8 +7,8 @@ NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"
 GENRE = "viral funny TikTok storybook, fast hook, relatable chaos, wholesome punchline"
 MADE_FOR_KIDS = (os.environ.get("MADE_FOR_KIDS") or "false").lower() == "true"
-GROQ_MODEL = os.environ.get("GROQ_MODEL") or "openai/gpt-oss-20b"
-GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or "llama-3.3-70b-versatile"
+GROQ_MODEL = os.environ.get("GROQ_MODEL") or "YOUR_ACTIVE_GROQ_MODEL_ID"
+GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or ""
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
@@ -491,9 +491,10 @@ def _retry_after_seconds(resp, default=12.0):
 def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
     """Send a chat completion request to Groq, handle 429 rate limits, and retry cleanly."""
     import requests
-    models = [GROQ_MODEL]
-    if GROQ_FALLBACK_MODEL and GROQ_FALLBACK_MODEL != GROQ_MODEL:
-        models.append(GROQ_FALLBACK_MODEL)
+    models = [m for m in [GROQ_MODEL, GROQ_FALLBACK_MODEL] if m and m != "YOUR_ACTIVE_GROQ_MODEL_ID"]
+    models = list(dict.fromkeys(models))
+    if not models:
+        raise RuntimeError("No valid Groq model configured. Set GROQ_MODEL or update GROQ_MODEL in run.py.")
 
     messages = []
     if system_prompt:
@@ -536,6 +537,8 @@ def groq_chat(prompt, json_mode=True, max_tokens=2000, system_prompt=None):
                 msg = f"Groq HTTP {r.status_code} (model={model_name}, json_mode={use_json_mode}): {r.text}"
                 log.warning(msg)
                 last_err = requests.HTTPError(msg, response=r)
+                if r.status_code == 404 and "model_not_found" in r.text:
+                    break
                 if hit_429 and model_name != models[-1]:
                     break
                 if r.status_code == 400 and "json_validate_failed" in r.text and use_json_mode:
