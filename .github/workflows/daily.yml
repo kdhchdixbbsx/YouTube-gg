@@ -8,19 +8,27 @@ on:
         description: "Build the video but do not upload"
         type: boolean
         default: true
+      samples:
+        description: "Blender Cycles samples"
+        type: string
+        default: "12"
 permissions:
   contents: write
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Blender and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender ffmpeg
+          blender --version
+          ffmpeg -version
       - run: pip install -r requirements.txt
       - name: Make video
         env:
@@ -32,8 +40,9 @@ jobs:
           GROQ_MODEL: ${{ vars.GROQ_MODEL }}
           PRIVACY: ${{ vars.PRIVACY }}
           AI_DISCLOSURE: ${{ vars.AI_DISCLOSURE }}
+          BLENDER_SAMPLES: ${{ inputs.samples || '12' }}
           DRY_RUN: ${{ inputs.dry_run }}
-        run: python run.py
+        run: python run.py --engine blender
       - name: Save preview video
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
