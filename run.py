@@ -410,7 +410,6 @@ for idx, ch in enumerate(chars[:3]):
     cloak = bpy.context.active_object
     cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#11131A", roughness=0.75))
 
-    # Hood for dark/reaper characters
     bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=0.42, location=(x_pos, 0.04, 1.82))
     hood = bpy.context.active_object
     hood.scale = (1.05, 1.1, 1.12)
@@ -421,7 +420,6 @@ for idx, ch in enumerate(chars[:3]):
     head.scale = (0.52, 0.52, 0.52)
     head.data.materials.append(make_mat(f"HeadMat_{idx}", "#090A0E" if is_reaper else ch.get("skin", "#E0AC69"), roughness=0.48))
 
-    # Hair cap + front bangs/strands for expressive silhouette
     hair_parts = []
     hair_mat = make_mat(f"HairMat_{idx}", "#111217" if is_reaper else ch.get("hair", "#1A1A1A"), roughness=0.62)
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.03, 2.04))
@@ -437,7 +435,6 @@ for idx, ch in enumerate(chars[:3]):
         bang.data.materials.append(hair_mat)
         hair_parts.append(bang)
 
-    # Optional halo & crown for angel/royal characters
     halo = None
     if is_angel:
         bpy.ops.mesh.primitive_torus_add(major_radius=0.34, minor_radius=0.04, location=(x_pos, 0.0, 2.38))
@@ -460,7 +457,6 @@ for idx, ch in enumerate(chars[:3]):
         arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.58))
         arms[side] = arm
 
-    # Layered wings (feathered/panel look)
     wings = []
     wing_mat = make_mat(f"WingMat_{idx}", "#1A1B22" if is_reaper else "#FFFBEB", roughness=0.4, emission_strength=0.15 if is_reaper else 0.7)
     for side, wx, rot_y in (("L", -0.75, math.radians(-30)), ("R", 0.75, math.radians(30))):
@@ -471,7 +467,6 @@ for idx, ch in enumerate(chars[:3]):
             wg.data.materials.append(wing_mat)
             wings.append(wg)
 
-    # Expressive eyes (glowing red for dark/reaper, expressive eyes for others)
     eye_col = "#FF2A2A" if is_reaper else "#FFFFFF"
     eye_em = 4.0 if is_reaper else 0.6
     eye_mat = make_mat(f"EyeMat_{idx}", eye_col, roughness=0.2, emission_strength=eye_em)
@@ -571,7 +566,6 @@ for sc in scene_list:
         mid = (f0 + f1) // 2
         act = ln.get("action", "idle")
 
-        # Close-up camera punch-in on active speaker for dramatic framing
         sp_x = rig["torso"].location.x
         cu_loc = (sp_x * 0.65, -3.2, 1.88)
         cu_tgt = (sp_x, 0.0, 1.76)
@@ -1116,7 +1110,8 @@ def letterbox_events(total_cs):
 
 def caption_events(text, total):
     """Centered pop-in captions timed across the audio."""
-    words = re.findall(r"\S+", text)
+    sanitized = re.sub(r"[\r\n\\]+", " ", text or "")
+    words = re.findall(r"\S+", sanitized)
     chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
     if not chunks:
         return []
@@ -1171,15 +1166,26 @@ def build_story(story, out):
         [blender_exe, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
         check=True,
     )
+    if not raw_3d.exists() or raw_3d.stat().st_size == 0:
+        raise RuntimeError(f"Blender output missing or empty: {raw_3d}")
+    if not voice.exists() or voice.stat().st_size == 0:
+        raise RuntimeError(f"Audio input missing or empty: {voice}")
+
     all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc["lines"])
     ass_lines = caption_events(all_lines_text, total) + letterbox_events(total_cs)
     (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
-    subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_3d), "-i", str(voice),
-         "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK),
-    )
+
+    mux_cmd = [
+        "ffmpeg", "-y", "-loglevel", "warning", "-i", str(raw_3d), "-i", str(voice),
+        "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out),
+    ]
+    try:
+        subprocess.run(mux_cmd, check=True, cwd=str(WORK), capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        err_msg = (e.stderr or e.stdout or "").strip()
+        log.error("Final ffmpeg muxing failed (exit %s): %s", e.returncode, err_msg)
+        raise RuntimeError(f"ffmpeg failed with exit {e.returncode}: {err_msg or 'no stderr'}") from e
 
 
 # ---------------------------------------------------------------- upload + main
