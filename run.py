@@ -64,41 +64,45 @@ def hex_to_rgba(hex_str, alpha=1.0):
     return (lin(r), lin(g), lin(b), alpha)
 
 
-def make_mat(name, color_hex, roughness=0.55, emission_strength=0.0):
+def make_mat(name, color_hex, roughness=0.5, metallic=0.0, emission_strength=0.0, emission_hex=None):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     rgba = hex_to_rgba(color_hex, 1.0)
+    em_rgba = hex_to_rgba(emission_hex or color_hex, 1.0)
     if bsdf:
         bsdf.inputs["Base Color"].default_value = rgba
         bsdf.inputs["Roughness"].default_value = roughness
+        if "Metallic" in bsdf.inputs:
+            bsdf.inputs["Metallic"].default_value = metallic
         if "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = rgba
+            bsdf.inputs["Emission Color"].default_value = em_rgba
         if "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = emission_strength
     return mat
 
 
-def set_mat_color(mat, color_hex, emission_strength=None):
+def set_mat_color(mat, color_hex, emission_strength=None, emission_hex=None):
     if not mat or not mat.use_nodes:
         return
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     rgba = hex_to_rgba(color_hex, 1.0)
+    em_rgba = hex_to_rgba(emission_hex or color_hex, 1.0)
     if bsdf:
         bsdf.inputs["Base Color"].default_value = rgba
         if "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = rgba
+            bsdf.inputs["Emission Color"].default_value = em_rgba
         if emission_strength is not None and "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = emission_strength
 
 
 def detect_time_of_day(text, setting):
     t = (text or "").lower()
-    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening")):
+    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening", "orange sky")):
         return "sunset"
-    if any(k in t for k in ("night", "midnight", "moon", "stars", "dark")):
+    if any(k in t for k in ("night", "midnight", "moon", "stars", "dark", "reaper", "death")):
         return "night"
-    if any(k in t for k in ("sunrise", "morning", "day", "noon", "sunny")):
+    if any(k in t for k in ("sunrise", "morning", "day", "noon", "sunny", "school")):
         return "day"
     return "night" if setting in ("night", "space") else ("sunset" if setting in ("street", "beach") else "day")
 
@@ -107,11 +111,16 @@ def detect_items(text):
     t = (text or "").lower()
     found = set()
     mapping = {
-        "wings": ("wing", "wings", "angel", "fly", "flying"),
-        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow"),
+        "wings": ("wing", "wings", "angel", "fly", "flying", "halo"),
+        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow", "death"),
         "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
-        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment"),
-        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop"),
+        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight", "crosswalk"),
+        "cake": ("cake", "birthday", "candle", "candles", "party"),
+        "coffin": ("coffin", "casket", "golden", "gold"),
+        "book": ("book", "scroll", "page", "name", "age"),
+        "sword": ("sword", "blade", "golden sword"),
+        "hourglass": ("hourglass", "sand", "time", "grain", "grains"),
     }
     for key, words in mapping.items():
         if any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
@@ -150,6 +159,7 @@ else:
     scene.cycles.transmission_bounces = 2
     scene.cycles.transparent_max_bounces = 4
     print("RENDER ENGINE: CYCLES (EEVEE not available)")
+
 scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.compression = 15
 scene.render.resolution_x = width
@@ -163,121 +173,211 @@ scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
 if bg:
-    bg.inputs["Color"].default_value = (0.05, 0.06, 0.11, 1.0)
-    bg.inputs["Strength"].default_value = 0.7
+    bg.inputs["Color"].default_value = (0.08, 0.09, 0.14, 1.0)
+    bg.inputs["Strength"].default_value = 0.85
 
 cam_data = bpy.data.cameras.new("MainCamera")
-cam_data.lens = 36.0
+cam_data.lens = 38.0
 cam_obj = bpy.data.objects.new("MainCamera", cam_data)
 scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
 
 key_data = bpy.data.lights.new("KeyLight", type="AREA")
-key_data.energy = 450.0
-key_data.color = (1.0, 0.87, 0.66)
-key_data.size = 4.2
+key_data.energy = 520.0
+key_data.color = (1.0, 0.88, 0.68)
+key_data.size = 4.5
 key_obj = bpy.data.objects.new("KeyLight", key_data)
 scene.collection.objects.link(key_obj)
-key_obj.location = (2.5, -3.6, 4.4)
-key_obj.rotation_euler = (Vector((0.0, 0.0, 1.1)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
+key_obj.location = (2.6, -3.5, 4.5)
+key_obj.rotation_euler = (Vector((0.0, 0.0, 1.2)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
 
 rim_data = bpy.data.lights.new("RimLight", type="SPOT")
-rim_data.energy = 300.0
-rim_data.color = (1.0, 0.65, 0.38)
-rim_data.spot_size = math.radians(75)
+rim_data.energy = 360.0
+rim_data.color = (1.0, 0.62, 0.34)
+rim_data.spot_size = math.radians(80)
 rim_obj = bpy.data.objects.new("RimLight", rim_data)
 scene.collection.objects.link(rim_obj)
-rim_obj.location = (-3.0, -2.5, 3.8)
-rim_obj.rotation_euler = (Vector((0.0, 0.0, 1.1)) - rim_obj.location).to_track_quat("-Z", "Y").to_euler()
+rim_obj.location = (-3.2, -2.2, 3.9)
+rim_obj.rotation_euler = (Vector((0.0, 0.0, 1.2)) - rim_obj.location).to_track_quat("-Z", "Y").to_euler()
 
 tod_palettes = {
     "sunset": {
-        "floor": "#382A28",
-        "sky": "#C95B38",
-        "sun_color": (1.0, 0.45, 0.20),
-        "sun_energy": 520.0,
-        "glow": "#FF8C42",
+        "floor": "#4A322B",
+        "sky": "#E06D3B",
+        "sun_color": (1.0, 0.52, 0.22),
+        "sun_energy": 600.0,
+        "glow": "#FFB74D",
     },
     "night": {
-        "floor": "#141926",
-        "sky": "#090E1D",
-        "sun_color": (0.35, 0.55, 1.0),
-        "sun_energy": 150.0,
-        "glow": "#90B8FF",
+        "floor": "#181E2E",
+        "sky": "#0C1224",
+        "sun_color": (0.45, 0.65, 1.0),
+        "sun_energy": 200.0,
+        "glow": "#FFD54F",
     },
     "day": {
-        "floor": "#354A38",
-        "sky": "#4E89AE",
-        "sun_color": (1.0, 0.95, 0.82),
-        "sun_energy": 470.0,
-        "glow": "#FFF1B8",
+        "floor": "#3E5640",
+        "sky": "#5FA2CE",
+        "sun_color": (1.0, 0.96, 0.85),
+        "sun_energy": 540.0,
+        "glow": "#FFF59D",
     },
 }
 
-floor_mat = make_mat("FloorMat", "#354A38", roughness=0.72)
-sky_mat = make_mat("SkyMat", "#4E89AE", roughness=0.88)
-glow_mat = make_mat("GlowMat", "#FFF1B8", roughness=0.2, emission_strength=4.0)
+floor_mat = make_mat("FloorMat", "#4A322B", roughness=0.65)
+sky_mat = make_mat("SkyMat", "#E06D3B", roughness=0.85)
+glow_mat = make_mat("GlowMat", "#FFB74D", roughness=0.2, emission_strength=4.5)
+gold_mat = make_mat("GoldMat", "#F5B82E", roughness=0.28, metallic=0.85, emission_strength=0.35)
+dark_metal_mat = make_mat("DarkMetalMat", "#181C24", roughness=0.45, metallic=0.6)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, -0.15))
 floor = bpy.context.active_object
-floor.scale = (14.0, 10.0, 0.3)
+floor.scale = (16.0, 12.0, 0.3)
 floor.data.materials.append(floor_mat)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 4.2, 2.4))
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 4.6, 2.6))
 sky = bpy.context.active_object
-sky.scale = (16.0, 0.3, 7.0)
+sky.scale = (18.0, 0.3, 8.0)
 sky.data.materials.append(sky_mat)
 
+# Building / rooftop backdrop + lit windows
 house_parts = []
-house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.72)
-roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.68)
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.4, 2.2, 1.05))
+house_mat = make_mat("HouseWallMat", "#6B4436", roughness=0.68)
+roof_mat = make_mat("HouseRoofMat", "#2C3044", roughness=0.62)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.5, 2.5, 1.25))
 h_body = bpy.context.active_object
-h_body.scale = (2.1, 1.7, 2.1)
+h_body.scale = (2.4, 1.8, 2.5)
 h_body.data.materials.append(house_mat)
 house_parts.append(h_body)
 
-bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=1.65, radius2=0.05, depth=1.1, location=(-2.4, 2.2, 2.65), rotation=(0.0, 0.0, math.radians(45)))
-h_roof = bpy.context.active_object
-h_roof.data.materials.append(roof_mat)
-house_parts.append(h_roof)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.5, 2.5, 2.55))
+h_ledge = bpy.context.active_object
+h_ledge.scale = (2.6, 1.95, 0.14)
+h_ledge.data.materials.append(roof_mat)
+house_parts.append(h_ledge)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.4, 1.33, 1.15))
-h_win = bpy.context.active_object
-h_win.scale = (0.55, 0.08, 0.55)
-h_win.data.materials.append(glow_mat)
-house_parts.append(h_win)
+for wx in (-3.1, -2.5, -1.9):
+    for wz in (0.9, 1.75):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(wx, 1.58, wz))
+        win = bpy.context.active_object
+        win.scale = (0.42, 0.08, 0.52)
+        win.data.materials.append(glow_mat)
+        house_parts.append(win)
 
+# Car + street/crosswalk accent
 car_parts = []
-car_mat = make_mat("CarBodyMat", "#8D2B32", roughness=0.38)
-cabin_mat = make_mat("CarCabinMat", "#1D263B", roughness=0.25)
-wheel_mat = make_mat("CarWheelMat", "#0D0F14", roughness=0.82)
+car_mat = make_mat("CarBodyMat", "#2B6CB0", roughness=0.35, metallic=0.25)
+cabin_mat = make_mat("CarCabinMat", "#1A2234", roughness=0.2)
+wheel_mat = make_mat("CarWheelMat", "#0E1015", roughness=0.8)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.2, 1.3, 0.45))
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.4, 1.6, 0.45))
 c_base = bpy.context.active_object
-c_base.scale = (1.9, 0.95, 0.45)
+c_base.scale = (2.1, 1.05, 0.45)
 c_base.data.materials.append(car_mat)
 car_parts.append(c_base)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.1, 1.3, 0.85))
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.35, 1.6, 0.86))
 c_cab = bpy.context.active_object
-c_cab.scale = (1.1, 0.85, 0.42)
+c_cab.scale = (1.2, 0.9, 0.42)
 c_cab.data.materials.append(cabin_mat)
 car_parts.append(c_cab)
 
-for wx in (1.55, 2.75):
-    for wy in (0.8, 1.8):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.22, depth=0.14, location=(wx, wy, 0.22), rotation=(math.radians(90), 0.0, 0.0))
+for wx in (1.7, 3.0):
+    for wy in (1.05, 2.15):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=14, radius=0.23, depth=0.14, location=(wx, wy, 0.23), rotation=(math.radians(90), 0.0, 0.0))
         wh = bpy.context.active_object
         wh.data.materials.append(wheel_mat)
         car_parts.append(wh)
 
-for hy in (1.02, 1.58):
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(1.22, hy, 0.48))
+for hy in (1.3, 1.9):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(1.32, hy, 0.48))
     hl = bpy.context.active_object
-    hl.scale = (0.08, 0.18, 0.14)
+    hl.scale = (0.08, 0.2, 0.15)
     hl.data.materials.append(glow_mat)
     car_parts.append(hl)
+
+# Story props: cake, golden coffin, glowing book, sword, hourglass
+cake_parts = []
+frosting_mat = make_mat("CakeFrostingMat", "#F7FAFC", roughness=0.4)
+candle_mat = make_mat("CandleFlameMat", "#FFD54F", roughness=0.1, emission_strength=6.0)
+bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.55, depth=0.35, location=(0.0, -1.6, 0.85))
+c_tier = bpy.context.active_object
+c_tier.data.materials.append(frosting_mat)
+cake_parts.append(c_tier)
+for k in range(6):
+    ang = (2.0 * math.pi * k) / 6.0
+    cx, cy = 0.32 * math.cos(ang), -1.6 + 0.32 * math.sin(ang)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.03, depth=0.22, location=(cx, cy, 1.12))
+    cndl = bpy.context.active_object
+    cndl.data.materials.append(make_mat(f"CandleMat_{k}", "#63B3ED", roughness=0.4))
+    cake_parts.append(cndl)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=8, ring_count=6, radius=0.055, location=(cx, cy, 1.26))
+    flm = bpy.context.active_object
+    flm.data.materials.append(candle_mat)
+    cake_parts.append(flm)
+
+coffin_parts = []
+coffin_wood_mat = make_mat("CoffinWoodMat", "#D97706", roughness=0.38, metallic=0.2)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.3, 0.45))
+cf_box = bpy.context.active_object
+cf_box.scale = (0.95, 1.9, 0.65)
+cf_box.data.materials.append(coffin_wood_mat)
+coffin_parts.append(cf_box)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.3, 0.8))
+cf_trim = bpy.context.active_object
+cf_trim.scale = (1.0, 1.95, 0.08)
+cf_trim.data.materials.append(gold_mat)
+coffin_parts.append(cf_trim)
+
+book_parts = []
+book_cover_mat = make_mat("BookCoverMat", "#B83227", roughness=0.45)
+book_page_mat = make_mat("BookPageMat", "#FFFBEB", roughness=0.6, emission_strength=0.25)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.8, 1.45))
+bk_cov = bpy.context.active_object
+bk_cov.scale = (0.95, 0.1, 1.2)
+bk_cov.data.materials.append(book_cover_mat)
+book_parts.append(bk_cov)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -1.84, 1.45))
+bk_pg = bpy.context.active_object
+bk_pg.scale = (0.85, 0.06, 1.08)
+bk_pg.data.materials.append(book_page_mat)
+book_parts.append(bk_pg)
+
+sword_parts = []
+blade_mat = make_mat("SwordBladeMat", "#FFE066", roughness=0.18, metallic=0.9, emission_strength=1.8)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.85, -1.5, 1.5))
+sw_bl = bpy.context.active_object
+sw_bl.scale = (0.12, 0.05, 1.35)
+sw_bl.data.materials.append(blade_mat)
+sword_parts.append(sw_bl)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.85, -1.5, 0.82))
+sw_gd = bpy.context.active_object
+sw_gd.scale = (0.42, 0.08, 0.08)
+sw_gd.data.materials.append(gold_mat)
+sword_parts.append(sw_gd)
+
+hourglass_parts = []
+sand_mat = make_mat("SandMat", "#F6AD55", roughness=0.5, emission_strength=0.4)
+bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.48, depth=0.1, location=(0.0, -1.7, 1.0))
+hg_b = bpy.context.active_object
+hg_b.data.materials.append(gold_mat)
+hourglass_parts.append(hg_b)
+bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.48, depth=0.1, location=(0.0, -1.7, 2.1))
+hg_t = bpy.context.active_object
+hg_t.data.materials.append(gold_mat)
+hourglass_parts.append(hg_t)
+bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.36, radius2=0.04, depth=0.45, location=(0.0, -1.7, 1.32))
+hg_s = bpy.context.active_object
+hg_s.data.materials.append(sand_mat)
+hourglass_parts.append(hg_s)
+
+prop_groups = {
+    "cake": cake_parts,
+    "coffin": coffin_parts,
+    "book": book_parts,
+    "sword": sword_parts,
+    "hourglass": hourglass_parts,
+}
 
 
 def set_hidden(objs, hidden, frame):
@@ -288,42 +388,68 @@ def set_hidden(objs, hidden, frame):
         o.keyframe_insert(data_path="hide_viewport", frame=frame)
 
 
-slots = {2: [-1.1, 1.1], 3: [-1.75, 0.0, 1.75]}.get(len(chars), [-1.1, 1.1])
+slots = {2: [-1.05, 1.05], 3: [-1.65, 0.0, 1.65]}.get(len(chars), [-1.05, 1.05])
 char_rigs = []
 for idx, ch in enumerate(chars[:3]):
     x_pos = slots[idx % len(slots)]
     ch_items = set(ch.get("items") or []) | detect_items(" ".join(str(v) for v in ch.values() if isinstance(v, str)))
+    is_reaper = ("cloak" in ch_items) or any(k in (ch.get("name") or "").lower() for k in ("death", "reaper", "shadow"))
+    is_angel = ("wings" in ch_items) or ("angel" in (ch.get("name") or "").lower())
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.1))
     torso = bpy.context.active_object
-    torso.scale = (0.58, 0.34, 0.70)
-    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", ch.get("shirt", "#457B9D"), roughness=0.62))
+    torso.scale = (0.60, 0.35, 0.72)
+    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.55))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, -0.02, 1.12))
     jacket = bpy.context.active_object
-    jacket.scale = (0.66, 0.40, 0.74)
-    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.52))
+    jacket.scale = (0.68, 0.42, 0.76)
+    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.48))
 
-    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.68, radius2=0.34, depth=1.25, location=(x_pos, 0.22, 1.05), rotation=(math.radians(12), 0.0, math.radians(45)))
+    bpy.ops.mesh.primitive_cone_add(vertices=6, radius1=0.72, radius2=0.36, depth=1.35, location=(x_pos, 0.16, 1.05), rotation=(math.radians(10), 0.0, math.radians(30)))
     cloak = bpy.context.active_object
-    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#161824", roughness=0.78))
+    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#11131A", roughness=0.75))
+
+    # Hood for dark/reaper characters
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=0.42, location=(x_pos, 0.04, 1.82))
+    hood = bpy.context.active_object
+    hood.scale = (1.05, 1.1, 1.12)
+    hood.data.materials.append(make_mat(f"HoodMat_{idx}", "#0D0F15", roughness=0.78))
 
     bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.76))
     head = bpy.context.active_object
     head.scale = (0.52, 0.52, 0.52)
-    head.data.materials.append(make_mat(f"HeadMat_{idx}", ch.get("skin", "#E0AC69"), roughness=0.52))
+    head.data.materials.append(make_mat(f"HeadMat_{idx}", "#090A0E" if is_reaper else ch.get("skin", "#E0AC69"), roughness=0.48))
 
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.02, 2.05))
+    # Hair cap + front bangs/strands for expressive silhouette
+    hair_parts = []
+    hair_mat = make_mat(f"HairMat_{idx}", "#111217" if is_reaper else ch.get("hair", "#1A1A1A"), roughness=0.62)
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.03, 2.04))
     hair = bpy.context.active_object
-    hair.scale = (0.58, 0.58, 0.22 if ch.get("hair_style") != "long" else 0.44)
-    hair.data.materials.append(make_mat(f"HairMat_{idx}", ch.get("hair", "#1A1A1A"), roughness=0.68))
+    hair.scale = (0.58, 0.58, 0.24 if ch.get("hair_style") != "long" else 0.48)
+    hair.data.materials.append(hair_mat)
+    hair_parts.append(hair)
+
+    for bx_off, rot_z in ((-0.18, -0.15), (0.0, 0.0), (0.18, 0.15)):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + bx_off, -0.25, 1.90), rotation=(0.0, 0.0, rot_z))
+        bang = bpy.context.active_object
+        bang.scale = (0.12, 0.06, 0.24 if ch.get("hair_style") != "long" else 0.36)
+        bang.data.materials.append(hair_mat)
+        hair_parts.append(bang)
+
+    # Optional halo & crown for angel/royal characters
+    halo = None
+    if is_angel:
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.34, minor_radius=0.04, location=(x_pos, 0.0, 2.38))
+        halo = bpy.context.active_object
+        halo.data.materials.append(make_mat(f"HaloMat_{idx}", "#FFD54F", roughness=0.2, emission_strength=3.5))
 
     legs = {}
     for side, lx in (("L", -0.15), ("R", 0.15)):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + lx, 0.0, 0.38))
         leg = bpy.context.active_object
         leg.scale = (0.24, 0.30, 0.74)
-        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.72))
+        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.7))
         legs[side] = leg
 
     arms = {}
@@ -331,37 +457,43 @@ for idx, ch in enumerate(chars[:3]):
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ax, 0.0, 1.1))
         arm = bpy.context.active_object
         arm.scale = (0.22, 0.26, 0.66)
-        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", ch.get("shirt", "#457B9D"), roughness=0.62))
+        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", "#F8FAFC" if is_angel else ch.get("shirt", "#457B9D"), roughness=0.58))
         arms[side] = arm
 
+    # Layered wings (feathered/panel look)
     wings = []
-    wing_mat = make_mat(f"WingMat_{idx}", "#F8F9FA", roughness=0.45, emission_strength=0.45)
-    for side, wx, rot_y in (("L", -0.78, math.radians(-28)), ("R", 0.78, math.radians(28))):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + wx, 0.26, 1.32), rotation=(0.0, rot_y, 0.0))
-        wg = bpy.context.active_object
-        wg.scale = (0.95, 0.08, 0.48)
-        wg.data.materials.append(wing_mat)
-        wings.append(wg)
+    wing_mat = make_mat(f"WingMat_{idx}", "#1A1B22" if is_reaper else "#FFFBEB", roughness=0.4, emission_strength=0.15 if is_reaper else 0.7)
+    for side, wx, rot_y in (("L", -0.75, math.radians(-30)), ("R", 0.75, math.radians(30))):
+        for layer_i, (ly, lz, lscale) in enumerate(((0.24, 1.42, 1.0), (0.28, 1.18, 0.82))):
+            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + wx, ly, lz), rotation=(0.0, rot_y, 0.0))
+            wg = bpy.context.active_object
+            wg.scale = (0.95 * lscale, 0.07, 0.32 * lscale)
+            wg.data.materials.append(wing_mat)
+            wings.append(wg)
 
-    eye_mat = make_mat(f"EyeMat_{idx}", "#FFFFFF", roughness=0.2, emission_strength=0.7)
+    # Expressive eyes (glowing red for dark/reaper, expressive eyes for others)
+    eye_col = "#FF2A2A" if is_reaper else "#FFFFFF"
+    eye_em = 4.0 if is_reaper else 0.6
+    eye_mat = make_mat(f"EyeMat_{idx}", eye_col, roughness=0.2, emission_strength=eye_em)
     for ox in (-0.11, 0.11):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ox, -0.27, 1.78))
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ox, -0.27, 1.79))
         eye = bpy.context.active_object
-        eye.scale = (0.09, 0.04, 0.08)
+        eye.scale = (0.10, 0.04, 0.08)
         eye.data.materials.append(eye_mat)
 
     char_rigs.append({
-        "torso": torso, "jacket": jacket, "cloak": cloak, "head": head,
-        "hair": hair, "legs": legs, "arms": arms, "wings": wings,
-        "base_x": x_pos, "items": ch_items,
+        "torso": torso, "jacket": jacket, "cloak": cloak, "hood": hood,
+        "head": head, "hair": hair, "hair_parts": hair_parts, "halo": halo,
+        "legs": legs, "arms": arms, "wings": wings,
+        "base_x": x_pos, "items": ch_items, "is_reaper": is_reaper, "is_angel": is_angel,
     })
 
 scene_list = scenes or [{"setting": "night", "start": 0.0, "end": duration, "lines": []}]
 cam_presets = [
-    ((0.0, -6.5, 1.95), (0.0, 0.0, 1.35)),
-    ((-1.15, -5.3, 1.82), (-0.35, 0.0, 1.45)),
-    ((1.15, -5.2, 1.85), (0.35, 0.0, 1.40)),
-    ((0.0, -4.5, 1.92), (0.0, 0.0, 1.62)),
+    ((0.0, -5.8, 1.95), (0.0, 0.0, 1.45)),
+    ((-0.85, -3.6, 1.85), (-0.65, 0.0, 1.75)),
+    ((0.85, -3.6, 1.85), (0.65, 0.0, 1.75)),
+    ((0.0, -4.4, 1.15), (0.0, 0.0, 1.68)),
 ]
 
 for si, sc in enumerate(scene_list):
@@ -378,7 +510,7 @@ for si, sc in enumerate(scene_list):
     floor_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
     set_mat_color(sky_mat, pal["sky"])
     sky_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
-    set_mat_color(glow_mat, pal["glow"], emission_strength=4.0)
+    set_mat_color(glow_mat, pal["glow"], emission_strength=4.5)
     glow_mat.node_tree.nodes.get("Principled BSDF").inputs["Emission Color"].keyframe_insert("default_value", frame=f_sc)
 
     key_data.color = pal["sun_color"]
@@ -389,12 +521,16 @@ for si, sc in enumerate(scene_list):
     sc_items = set(sc.get("items") or []) | detect_items(sc_text)
     set_hidden(house_parts, "house" not in sc_items, f_sc)
     set_hidden(car_parts, "car" not in sc_items, f_sc)
+    for p_key, p_objs in prop_groups.items():
+        set_hidden(p_objs, p_key not in sc_items, f_sc)
 
     for rig in char_rigs:
         combined = rig["items"] | sc_items
         set_hidden([rig["jacket"]], "jacket" not in combined, f_sc)
-        set_hidden([rig["cloak"]], "cloak" not in combined, f_sc)
-        set_hidden(rig["wings"], "wings" not in combined, f_sc)
+        set_hidden([rig["cloak"], rig["hood"]], not (rig["is_reaper"] or "cloak" in combined), f_sc)
+        set_hidden(rig["wings"], not (rig["is_angel"] or "wings" in combined), f_sc)
+        if rig["halo"] is not None:
+            set_hidden([rig["halo"]], not rig["is_angel"], f_sc)
 
     c_loc, c_tgt = cam_presets[si % len(cam_presets)]
     cam_obj.location = c_loc
@@ -402,7 +538,7 @@ for si, sc in enumerate(scene_list):
     cam_obj.keyframe_insert(data_path="location", frame=f_sc)
     cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_sc)
 
-    drift_loc = (c_loc[0] * 0.92, c_loc[1] + 0.35, c_loc[2])
+    drift_loc = (c_loc[0] * 0.88, c_loc[1] + 0.45, c_loc[2] + 0.05)
     cam_obj.location = drift_loc
     cam_obj.rotation_euler = (Vector(c_tgt) - Vector(drift_loc)).to_track_quat("-Z", "Y").to_euler()
     cam_obj.keyframe_insert(data_path="location", frame=f_next)
@@ -410,7 +546,8 @@ for si, sc in enumerate(scene_list):
 
 for idx, rig in enumerate(char_rigs):
     bx = rig["base_x"]
-    for part in (rig["torso"], rig["jacket"], rig["cloak"], rig["head"], rig["hair"]) + tuple(rig["wings"]):
+    extra_parts = tuple(rig["hair_parts"]) + ((rig["halo"],) if rig["halo"] else ()) + ((rig["hood"],),)
+    for part in (rig["torso"], rig["jacket"], rig["cloak"], rig["head"]) + extra_parts + tuple(rig["wings"]):
         part.location.x = bx + (part.location.x - bx)
         part.keyframe_insert(data_path="location", frame=1)
     rig["arms"]["L"].location.x = bx - 0.42
@@ -420,8 +557,8 @@ for idx, rig in enumerate(char_rigs):
 
     phase = idx * 6
     for f in range(1, total_frames + 1, max(1, fps // 2)):
-        bob = 0.03 * math.sin((f + phase) * 0.25)
-        for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.05)):
+        bob = 0.035 * math.sin((f + phase) * 0.25)
+        for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.04), ("hood", 1.82)):
             rig[p_name].location.z = base_z + bob
             rig[p_name].keyframe_insert(data_path="location", frame=f)
 
@@ -434,18 +571,27 @@ for sc in scene_list:
         mid = (f0 + f1) // 2
         act = ln.get("action", "idle")
 
-        rig["head"].rotation_euler.x = math.radians(-6)
+        # Close-up camera punch-in on active speaker for dramatic framing
+        sp_x = rig["torso"].location.x
+        cu_loc = (sp_x * 0.65, -3.2, 1.88)
+        cu_tgt = (sp_x, 0.0, 1.76)
+        cam_obj.location = cu_loc
+        cam_obj.rotation_euler = (Vector(cu_tgt) - Vector(cu_loc)).to_track_quat("-Z", "Y").to_euler()
+        cam_obj.keyframe_insert(data_path="location", frame=f0)
+        cam_obj.keyframe_insert(data_path="rotation_euler", frame=f0)
+
+        rig["head"].rotation_euler.x = math.radians(-7)
         rig["head"].keyframe_insert(data_path="rotation_euler", frame=mid)
         rig["head"].rotation_euler.x = 0.0
         rig["head"].keyframe_insert(data_path="rotation_euler", frame=f1)
 
         if act == "jump":
             antic = max(1, f0 - 2)
-            for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.05)):
+            for p_name, base_z in (("torso", 1.1), ("jacket", 1.12), ("cloak", 1.05), ("head", 1.76), ("hair", 2.04), ("hood", 1.82)):
                 obj = rig[p_name]
                 obj.location.z = base_z - 0.06
                 obj.keyframe_insert(data_path="location", frame=antic)
-                obj.location.z = base_z + 0.48
+                obj.location.z = base_z + 0.52
                 obj.keyframe_insert(data_path="location", frame=mid)
                 obj.location.z = base_z
                 obj.keyframe_insert(data_path="location", frame=f1)
@@ -459,8 +605,8 @@ for sc in scene_list:
             arm.keyframe_insert(data_path="rotation_euler", frame=f1)
         elif act == "shake":
             bx = rig["torso"].location.x
-            for step_f, dx in ((f0, -0.18), (mid, 0.18), (f1, 0.0)):
-                for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+            for step_f, dx in ((f0, -0.20), (mid, 0.20), (f1, 0.0)):
+                for p_name in ("torso", "jacket", "cloak", "head", "hair", "hood"):
                     rig[p_name].location.x = bx + dx
                     rig[p_name].keyframe_insert(data_path="location", frame=step_f)
         elif act == "point":
@@ -472,7 +618,7 @@ for sc in scene_list:
         elif act == "walk":
             bx = rig["torso"].location.x
             shift = -0.55 if bx > 0 else 0.55
-            for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+            for p_name in ("torso", "jacket", "cloak", "head", "hair", "hood"):
                 rig[p_name].location.x = bx + shift
                 rig[p_name].keyframe_insert(data_path="location", frame=f1)
             rig["arms"]["L"].location.x = bx - 0.42 + shift
@@ -668,11 +814,16 @@ def detect_items(text):
     t = (text or "").lower()
     found = set()
     mapping = {
-        "wings": ("wing", "wings", "angel", "fly", "flying"),
-        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow"),
+        "wings": ("wing", "wings", "angel", "fly", "flying", "halo"),
+        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow", "death"),
         "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
-        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment"),
-        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment", "building", "rooftop"),
+        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight", "crosswalk"),
+        "cake": ("cake", "birthday", "candle", "candles", "party"),
+        "coffin": ("coffin", "casket", "golden", "gold"),
+        "book": ("book", "scroll", "page", "name", "age"),
+        "sword": ("sword", "blade", "golden sword"),
+        "hourglass": ("hourglass", "sand", "time", "grain", "grains"),
     }
     for key, words in mapping.items():
         if any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
@@ -694,7 +845,7 @@ def clean_story(data):
         voice = c.get("voice") if c.get("voice") in VOICE_MAP else list(VOICE_MAP)[i % 4]
         style = c.get("hair_style") if c.get("hair_style") in HAIR_STYLES else HAIR_STYLES[i % 3]
         props_raw = c.get("props") if isinstance(c.get("props"), list) else []
-        extra_txt = " ".join(str(p) for p in props_raw) + " " + str(c.get("outfit") or "")
+        extra_txt = " ".join(str(p) for p in props_raw) + " " + str(c.get("outfit") or "") + " " + name
         chars.append({
             "name": name, "voice": voice, "skin": col("skin", SKINS), "shirt": col("shirt", SHIRTS),
             "pants": col("pants", PANTS), "hair": col("hair", HAIRS), "hair_style": style,
@@ -753,7 +904,7 @@ def generate_story(premise):
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap), and optional props (list from: wings, cloak, jacket),\n"
         "\"scenes\": list of 3 or 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
-        "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket), "
+        "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket, cake, coffin, book, sword, hourglass), "
         "and lines (2 objects with keys who (a character name), text (what they say in funny storybook style, 8-12 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
         "Honor any time of day, weather, clothing, or objects mentioned in the story prompt across the scenes and characters.\n"
