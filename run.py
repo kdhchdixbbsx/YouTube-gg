@@ -17,10 +17,10 @@ YT_CATEGORY_ID = os.environ.get("YT_CATEGORY_ID") or "23"  # 23 = Comedy, 24 = E
 TRENDING_HASHTAG_COUNT = int(os.environ.get("TRENDING_HASHTAG_COUNT") or "4")
 BG_MUSIC = os.environ.get("BG_MUSIC") or ""
 FORCED_TOPIC = os.environ.get("TOPIC") or ""
-RENDER_ENGINE = (os.environ.get("RENDER_ENGINE") or "ass").lower()  # "ass" | "blender"
+RENDER_ENGINE = (os.environ.get("RENDER_ENGINE") or "blender").lower()
 BLENDER_BIN = os.environ.get("BLENDER_BIN") or "blender"
 BLENDER_SCRIPT = os.environ.get("BLENDER_SCRIPT") or ""
-CINEMA_LETTERBOX = (os.environ.get("CINEMA_LETTERBOX") or "true").lower() == "true"
+CINEMA_LETTERBOX = (os.environ.get("CINEMA_LETTERBOX") or "false").lower() == "true"
 
 ROOT = pathlib.Path(__file__).parent
 WORK = ROOT / "work"
@@ -35,7 +35,7 @@ log = logging.getLogger("shorts-pipeline")
 
 
 BLENDER_INLINE_SCRIPT = r'''
-import json, math, os, random, subprocess, sys, tempfile
+import json, math, os, random, re, subprocess, sys, tempfile
 from pathlib import Path
 import bpy
 from mathutils import Vector
@@ -55,6 +55,7 @@ height = int(spec.get("height") or 1920)
 chars = spec.get("characters") or []
 scenes = spec.get("scenes") or []
 
+
 def hex_to_rgba(hex_str, alpha=1.0):
     h = (hex_str or "#1A2234").lstrip("#")
     if len(h) != 6:
@@ -63,7 +64,8 @@ def hex_to_rgba(hex_str, alpha=1.0):
     lin = lambda c: ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
     return (lin(r), lin(g), lin(b), alpha)
 
-def make_mat(name, color_hex, roughness=0.75, emission_strength=0.0):
+
+def make_mat(name, color_hex, roughness=0.6, emission_strength=0.0):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
@@ -77,6 +79,7 @@ def make_mat(name, color_hex, roughness=0.75, emission_strength=0.0):
             bsdf.inputs["Emission Strength"].default_value = emission_strength
     return mat
 
+
 def set_mat_color(mat, color_hex, emission_strength=None):
     if not mat or not mat.use_nodes:
         return
@@ -88,6 +91,34 @@ def set_mat_color(mat, color_hex, emission_strength=None):
             bsdf.inputs["Emission Color"].default_value = rgba
         if emission_strength is not None and "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = emission_strength
+
+
+def detect_time_of_day(text, setting):
+    t = (text or "").lower()
+    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening")):
+        return "sunset"
+    if any(k in t for k in ("night", "midnight", "moon", "stars", "dark")):
+        return "night"
+    if any(k in t for k in ("sunrise", "morning", "day", "noon", "sunny")):
+        return "day"
+    return "night" if setting in ("night", "space") else ("sunset" if setting in ("street", "beach") else "day")
+
+
+def detect_items(text):
+    t = (text or "").lower()
+    found = set()
+    mapping = {
+        "wings": ("wing", "wings", "angel", "fly", "flying"),
+        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow"),
+        "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment"),
+        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight"),
+    }
+    for key, words in mapping.items():
+        if any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
+            found.add(key)
+    return found
+
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -101,197 +132,310 @@ scene.render.resolution_percentage = 100
 scene.frame_start = 1
 scene.frame_end = total_frames
 
-world = bpy.data.worlds.new("NightDioramaWorld")
+world = bpy.data.worlds.new("DynamicStoryWorld3D")
 scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes.get("Background")
 if bg:
-    bg.inputs["Color"].default_value = (0.015, 0.022, 0.045, 1.0)
-    bg.inputs["Strength"].default_value = 0.35
+    bg.inputs["Color"].default_value = (0.04, 0.05, 0.09, 1.0)
+    bg.inputs["Strength"].default_value = 0.6
 
 cam_data = bpy.data.cameras.new("MainCamera")
-cam_data.lens = 38.0
+cam_data.lens = 36.0
 cam_obj = bpy.data.objects.new("MainCamera", cam_data)
 scene.collection.objects.link(cam_obj)
 scene.camera = cam_obj
-cam_obj.location = (0.0, -7.8, 2.2)
-cam_obj.rotation_euler = (Vector((0.0, 0.0, 1.15)) - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
-cam_obj.keyframe_insert(data_path="location", frame=1)
-cam_obj.location = (0.0, -7.1, 2.25)
-cam_obj.keyframe_insert(data_path="location", frame=total_frames)
 
-key_data = bpy.data.lights.new("WarmKey", type="AREA")
-key_data.energy = 260.0
-key_data.color = (1.0, 0.84, 0.58)
-key_data.size = 3.5
-key_obj = bpy.data.objects.new("WarmKey", key_data)
+key_data = bpy.data.lights.new("KeyLight", type="AREA")
+key_data.energy = 420.0
+key_data.color = (1.0, 0.85, 0.62)
+key_data.size = 4.0
+key_obj = bpy.data.objects.new("KeyLight", key_data)
 scene.collection.objects.link(key_obj)
-key_obj.location = (2.6, -3.5, 4.2)
-key_obj.rotation_euler = (Vector((0.0, 0.0, 1.0)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
+key_obj.location = (2.5, -3.6, 4.4)
+key_obj.rotation_euler = (Vector((0.0, 0.0, 1.1)) - key_obj.location).to_track_quat("-Z", "Y").to_euler()
 
-rim_data = bpy.data.lights.new("CoolRim", type="SPOT")
-rim_data.energy = 220.0
-rim_data.color = (0.52, 0.72, 1.0)
-rim_data.spot_size = math.radians(65)
-rim_obj = bpy.data.objects.new("CoolRim", rim_data)
+rim_data = bpy.data.lights.new("RimLight", type="SPOT")
+rim_data.energy = 280.0
+rim_data.color = (1.0, 0.62, 0.35)
+rim_data.spot_size = math.radians(75)
+rim_obj = bpy.data.objects.new("RimLight", rim_data)
 scene.collection.objects.link(rim_obj)
-rim_obj.location = (-3.2, -2.0, 3.6)
-rim_obj.rotation_euler = (Vector((0.0, 0.0, 1.0)) - rim_obj.location).to_track_quat("-Z", "Y").to_euler()
+rim_obj.location = (-3.0, -2.5, 3.8)
+rim_obj.rotation_euler = (Vector((0.0, 0.0, 1.1)) - rim_obj.location).to_track_quat("-Z", "Y").to_euler()
 
-palettes = {
-    "park": ("#13261D", "#0B1524", "#FFE39E"),
-    "forest": ("#0F2119", "#08141C", "#C8F0B8"),
-    "street": ("#1A1D26", "#141824", "#FFD088"),
-    "room": ("#261B14", "#181E2E", "#FFE2A0"),
-    "space": ("#1C2030", "#060818", "#9CC8FF"),
-    "beach": ("#2D281B", "#0D1B2E", "#FFE59E"),
-    "school": ("#1D2430", "#141C2B", "#D8E6FF"),
-    "night": ("#101B28", "#090F22", "#FFF0BE"),
+tod_palettes = {
+    "sunset": {
+        "floor": "#382A28",
+        "sky": "#C95B38",
+        "sun_color": (1.0, 0.45, 0.20),
+        "sun_energy": 520.0,
+        "glow": "#FF8C42",
+    },
+    "night": {
+        "floor": "#141926",
+        "sky": "#090E1D",
+        "sun_color": (0.35, 0.55, 1.0),
+        "sun_energy": 140.0,
+        "glow": "#90B8FF",
+    },
+    "day": {
+        "floor": "#354A38",
+        "sky": "#4E89AE",
+        "sun_color": (1.0, 0.95, 0.82),
+        "sun_energy": 460.0,
+        "glow": "#FFF1B8",
+    },
 }
 
-floor_mat = make_mat("FloorMat", "#101B28", roughness=0.85)
-back_mat = make_mat("BackMat", "#090F22", roughness=0.9)
-glow_mat = make_mat("GlowMat", "#FFF0BE", roughness=0.2, emission_strength=4.5)
+floor_mat = make_mat("FloorMat", "#354A38", roughness=0.75)
+sky_mat = make_mat("SkyMat", "#4E89AE", roughness=0.9)
+glow_mat = make_mat("GlowMat", "#FFF1B8", roughness=0.2, emission_strength=4.0)
 
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, -0.15))
 floor = bpy.context.active_object
-floor.scale = (9.0, 5.5, 0.3)
+floor.scale = (14.0, 10.0, 0.3)
 floor.data.materials.append(floor_mat)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 2.5, 1.8))
-back = bpy.context.active_object
-back.scale = (9.0, 0.3, 4.2)
-back.data.materials.append(back_mat)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 4.2, 2.4))
+sky = bpy.context.active_object
+sky.scale = (16.0, 0.3, 7.0)
+sky.data.materials.append(sky_mat)
 
-bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.3, 1.8, 2.2))
-glow = bpy.context.active_object
-glow.scale = (0.55, 0.25, 0.85)
-glow.data.materials.append(glow_mat)
+# Optional 3D House prop (walls + pitched roof + glowing window/door)
+house_parts = []
+house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.75)
+roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.7)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.4, 2.2, 1.05))
+h_body = bpy.context.active_object
+h_body.scale = (2.1, 1.7, 2.1)
+h_body.data.materials.append(house_mat)
+house_parts.append(h_body)
 
-props = []
-for idx in range(3):
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 1.2, 0.25))
-    p = bpy.context.active_object
-    p.scale = (0.5, 0.4, 0.5)
-    p.data.materials.append(make_mat(f"PropMat_{idx}", "#2A3244", roughness=0.7))
-    props.append(p)
+bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=1.65, radius2=0.05, depth=1.1, location=(-2.4, 2.2, 2.65), rotation=(0.0, 0.0, math.radians(45)))
+h_roof = bpy.context.active_object
+h_roof.data.materials.append(roof_mat)
+house_parts.append(h_roof)
 
-seed = abs(hash(spec.get("title") or "diorama")) % (2**31)
-rnd = random.Random(seed)
-for sc in scenes or [{"setting": "night", "start": 0.0}]:
-    f_sc = max(1, min(total_frames, int(round(float(sc.get("start", 0.0)) * fps)) + 1))
-    g_hex, w_hex, l_hex = palettes.get(sc.get("setting", "night"), palettes["night"])
-    set_mat_color(floor_mat, g_hex)
-    floor_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
-    set_mat_color(back_mat, w_hex)
-    back_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
-    set_mat_color(glow_mat, l_hex, emission_strength=4.5)
-    glow_mat.node_tree.nodes.get("Principled BSDF").inputs["Emission Color"].keyframe_insert("default_value", frame=f_sc)
-    for p in props:
-        p.location = (rnd.uniform(-2.6, 2.6), rnd.uniform(0.6, 1.8), 0.25)
-        p.scale = (rnd.uniform(0.35, 0.8), rnd.uniform(0.35, 0.6), rnd.uniform(0.35, 0.9))
-        p.rotation_euler = (0.0, 0.0, rnd.uniform(-0.3, 0.3))
-        p.keyframe_insert(data_path="location", frame=f_sc)
-        p.keyframe_insert(data_path="scale", frame=f_sc)
-        p.keyframe_insert(data_path="rotation_euler", frame=f_sc)
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-2.4, 1.33, 1.15))
+h_win = bpy.context.active_object
+h_win.scale = (0.55, 0.08, 0.55)
+h_win.data.materials.append(glow_mat)
+house_parts.append(h_win)
 
-slots = {2: [-1.25, 1.25], 3: [-2.0, 0.0, 2.0]}.get(len(chars), [-1.25, 1.25])
-char_objs = []
+# Optional 3D Car prop (body + cabin + 4 wheels + glowing headlights)
+car_parts = []
+car_mat = make_mat("CarBodyMat", "#8D2B32", roughness=0.4)
+cabin_mat = make_mat("CarCabinMat", "#1D263B", roughness=0.25)
+wheel_mat = make_mat("CarWheelMat", "#0D0F14", roughness=0.85)
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.2, 1.3, 0.45))
+c_base = bpy.context.active_object
+c_base.scale = (1.9, 0.95, 0.45)
+c_base.data.materials.append(car_mat)
+car_parts.append(c_base)
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.1, 1.3, 0.85))
+c_cab = bpy.context.active_object
+c_cab.scale = (1.1, 0.85, 0.42)
+c_cab.data.materials.append(cabin_mat)
+car_parts.append(c_cab)
+
+for wx in (1.55, 2.75):
+    for wy in (0.8, 1.8):
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.22, depth=0.14, location=(wx, wy, 0.22), rotation=(math.radians(90), 0.0, 0.0))
+        wh = bpy.context.active_object
+        wh.data.materials.append(wheel_mat)
+        car_parts.append(wh)
+
+for hy in (1.02, 1.58):
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(1.22, hy, 0.48))
+    hl = bpy.context.active_object
+    hl.scale = (0.08, 0.18, 0.14)
+    hl.data.materials.append(glow_mat)
+    car_parts.append(hl)
+
+
+def set_hidden(objs, hidden, frame):
+    for o in objs:
+        o.hide_render = hidden
+        o.hide_viewport = hidden
+        o.keyframe_insert(data_path="hide_render", frame=frame)
+        o.keyframe_insert(data_path="hide_viewport", frame=frame)
+
+
+# 3D Characters + optional Jacket, Cloak, and Wings per character
+slots = {2: [-1.1, 1.1], 3: [-1.75, 0.0, 1.75]}.get(len(chars), [-1.1, 1.1])
+char_rigs = []
 for idx, ch in enumerate(chars[:3]):
     x_pos = slots[idx % len(slots)]
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.05))
+    ch_items = set(ch.get("items") or []) | detect_items(" ".join(str(v) for v in ch.values() if isinstance(v, str)))
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.1))
     torso = bpy.context.active_object
-    torso.scale = (0.52, 0.32, 0.68)
-    torso.data.materials.append(make_mat(f"Shirt_{idx}", ch.get("shirt", "#243B55"), roughness=0.7))
+    torso.scale = (0.58, 0.34, 0.70)
+    torso.data.materials.append(make_mat(f"TorsoMat_{idx}", ch.get("shirt", "#457B9D"), roughness=0.65))
 
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=0.28, location=(x_pos, 0.0, 1.72))
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, -0.02, 1.12))
+    jacket = bpy.context.active_object
+    jacket.scale = (0.66, 0.40, 0.74)
+    jacket.data.materials.append(make_mat(f"JacketMat_{idx}", "#2B2D42", roughness=0.55))
+
+    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.68, radius2=0.34, depth=1.25, location=(x_pos, 0.22, 1.05), rotation=(math.radians(12), 0.0, math.radians(45)))
+    cloak = bpy.context.active_object
+    cloak.data.materials.append(make_mat(f"CloakMat_{idx}", "#161824", roughness=0.8))
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.0, 1.76))
     head = bpy.context.active_object
-    head.data.materials.append(make_mat(f"Skin_{idx}", ch.get("skin", "#171A24"), roughness=0.6))
+    head.scale = (0.52, 0.52, 0.52)
+    head.data.materials.append(make_mat(f"HeadMat_{idx}", ch.get("skin", "#E0AC69"), roughness=0.55))
 
-    hair_mat = make_mat(f"Hair_{idx}", ch.get("hair", "#0B0D14"), roughness=0.65)
-    hstyle = ch.get("hair_style", "short")
-    if hstyle == "cap":
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, -0.02, 1.98))
-        hat = bpy.context.active_object
-        hat.scale = (0.58, 0.64, 0.14)
-        hat.data.materials.append(hair_mat)
-    else:
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.02, 1.96))
-        hair = bpy.context.active_object
-        hair.scale = (0.54, 0.52, 0.16 if hstyle == "short" else 0.42)
-        hair.data.materials.append(hair_mat)
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos, 0.02, 2.05))
+    hair = bpy.context.active_object
+    hair.scale = (0.58, 0.58, 0.22 if ch.get("hair_style") != "long" else 0.44)
+    hair.data.materials.append(make_mat(f"HairMat_{idx}", ch.get("hair", "#1A1A1A"), roughness=0.7))
+
+    legs = {}
+    for side, lx in (("L", -0.15), ("R", 0.15)):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + lx, 0.0, 0.38))
+        leg = bpy.context.active_object
+        leg.scale = (0.24, 0.30, 0.74)
+        leg.data.materials.append(make_mat(f"LegMat_{idx}_{side}", ch.get("pants", "#264653"), roughness=0.75))
+        legs[side] = leg
 
     arms = {}
-    for side, sx in (("L", -0.34), ("R", 0.34)):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + sx, 0.0, 1.05))
+    for side, ax in (("L", -0.42), ("R", 0.42)):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ax, 0.0, 1.1))
         arm = bpy.context.active_object
-        arm.scale = (0.14, 0.14, 0.52)
-        arm.data.materials.append(make_mat(f"Arm_{idx}_{side}", ch.get("shirt", "#243B55"), roughness=0.7))
+        arm.scale = (0.22, 0.26, 0.66)
+        arm.data.materials.append(make_mat(f"ArmMat_{idx}_{side}", ch.get("shirt", "#457B9D"), roughness=0.65))
         arms[side] = arm
 
-    eye_mat = make_mat(f"Eye_{idx}", "#F5F7FA", roughness=0.2, emission_strength=1.2)
-    for ox in (-0.09, 0.09):
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=8, radius=0.045, location=(x_pos + ox, -0.25, 1.75))
-        bpy.context.active_object.data.materials.append(eye_mat)
+    wings = []
+    wing_mat = make_mat(f"WingMat_{idx}", "#F8F9FA", roughness=0.5, emission_strength=0.4)
+    for side, wx, rot_y in (("L", -0.78, math.radians(-28)), ("R", 0.78, math.radians(28))):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + wx, 0.26, 1.32), rotation=(0.0, rot_y, 0.0))
+        wg = bpy.context.active_object
+        wg.scale = (0.95, 0.08, 0.48)
+        wg.data.materials.append(wing_mat)
+        wings.append(wg)
 
-    char_objs.append((torso, head, arms))
+    eye_mat = make_mat(f"EyeMat_{idx}", "#FFFFFF", roughness=0.2, emission_strength=0.7)
+    for ox in (-0.11, 0.11):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(x_pos + ox, -0.27, 1.78))
+        eye = bpy.context.active_object
+        eye.scale = (0.09, 0.04, 0.08)
+        eye.data.materials.append(eye_mat)
 
-for idx, (torso, head, arms) in enumerate(char_objs):
-    base_x = slots[idx % len(slots)]
-    torso.location.x = base_x
-    head.location.x = base_x
-    arms["L"].location.x = base_x - 0.34
-    arms["R"].location.x = base_x + 0.34
-    torso.keyframe_insert(data_path="location", frame=1)
-    head.keyframe_insert(data_path="location", frame=1)
-    arms["L"].keyframe_insert(data_path="location", frame=1)
-    arms["R"].keyframe_insert(data_path="location", frame=1)
+    char_rigs.append({
+        "torso": torso, "jacket": jacket, "cloak": cloak, "head": head,
+        "hair": hair, "legs": legs, "arms": arms, "wings": wings,
+        "base_x": x_pos, "items": ch_items,
+    })
 
-for sc in scenes or []:
+scene_list = scenes or [{"setting": "night", "start": 0.0, "end": duration, "lines": []}]
+for si, sc in enumerate(scene_list):
+    f_sc = max(1, min(total_frames, int(round(float(sc.get("start", 0.0)) * fps)) + 1))
+    sc_text = " ".join(
+        [str(sc.get("setting") or ""), str(sc.get("time_of_day") or ""), str(spec.get("title") or "")]
+        + [str(ln.get("text") or "") for ln in (sc.get("lines") or [])]
+    )
+    tod = sc.get("time_of_day") if sc.get("time_of_day") in tod_palettes else detect_time_of_day(sc_text, sc.get("setting", "night"))
+    pal = tod_palettes.get(tod, tod_palettes["night"])
+
+    set_mat_color(floor_mat, pal["floor"])
+    floor_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
+    set_mat_color(sky_mat, pal["sky"])
+    sky_mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].keyframe_insert("default_value", frame=f_sc)
+    set_mat_color(glow_mat, pal["glow"], emission_strength=4.0)
+    glow_mat.node_tree.nodes.get("Principled BSDF").inputs["Emission Color"].keyframe_insert("default_value", frame=f_sc)
+
+    key_data.color = pal["sun_color"]
+    key_data.energy = pal["sun_energy"]
+    key_data.keyframe_insert(data_path="color", frame=f_sc)
+    key_data.keyframe_insert(data_path="energy", frame=f_sc)
+
+    sc_items = set(sc.get("items") or []) | detect_items(sc_text)
+    set_hidden(house_parts, "house" not in sc_items, f_sc)
+    set_hidden(car_parts, "car" not in sc_items, f_sc)
+
+    for rig in char_rigs:
+        combined = rig["items"] | sc_items
+        set_hidden([rig["jacket"]], "jacket" not in combined, f_sc)
+        set_hidden([rig["cloak"]], "cloak" not in combined, f_sc)
+        set_hidden(rig["wings"], "wings" not in combined, f_sc)
+
+    cam_presets = [
+        ((0.0, -6.6, 1.95), (0.0, 0.0, 1.35)),
+        ((-1.2, -5.4, 1.80), (-0.4, 0.0, 1.45)),
+        ((1.2, -5.2, 1.85), (0.4, 0.0, 1.40)),
+        ((0.0, -4.4, 1.90), (0.0, 0.0, 1.65)),
+    ]
+    c_loc, c_tgt = cam_presets[si % len(cam_presets)]
+    cam_obj.location = c_loc
+    cam_obj.rotation_euler = (Vector(c_tgt) - Vector(c_loc)).to_track_quat("-Z", "Y").to_euler()
+    cam_obj.keyframe_insert(data_path="location", frame=f_sc)
+    cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_sc)
+
+for rig in char_rigs:
+    bx = rig["base_x"]
+    for part in (rig["torso"], rig["jacket"], rig["cloak"], rig["head"], rig["hair"]) + tuple(rig["wings"]):
+        part.location.x = bx + (part.location.x - bx)
+        part.keyframe_insert(data_path="location", frame=1)
+    rig["arms"]["L"].location.x = bx - 0.42
+    rig["arms"]["R"].location.x = bx + 0.42
+    rig["arms"]["L"].keyframe_insert(data_path="location", frame=1)
+    rig["arms"]["R"].keyframe_insert(data_path="location", frame=1)
+
+for sc in scene_list:
     for ln in sc.get("lines", []):
-        who = int(ln.get("who", 0)) % max(1, len(char_objs))
-        torso, head, arms = char_objs[who]
+        who = int(ln.get("who", 0)) % max(1, len(char_rigs))
+        rig = char_rigs[who]
         f0 = max(1, int(round(float(ln.get("start", 0.0)) * fps)))
         f1 = max(f0 + 1, int(round(float(ln.get("end", f0 / fps + 1.0)) * fps)))
         mid = (f0 + f1) // 2
         act = ln.get("action", "idle")
-        if act == "wave":
-            arms["R"].rotation_euler.y = 0.0
-            arms["R"].keyframe_insert(data_path="rotation_euler", frame=f0)
-            arms["R"].rotation_euler.y = math.radians(-135)
-            arms["R"].keyframe_insert(data_path="rotation_euler", frame=mid)
-            arms["R"].rotation_euler.y = 0.0
-            arms["R"].keyframe_insert(data_path="rotation_euler", frame=f1)
-        elif act == "jump":
-            torso.location.z = 1.05
-            torso.keyframe_insert(data_path="location", frame=f0)
-            torso.location.z = 1.45
-            torso.keyframe_insert(data_path="location", frame=mid)
-            torso.location.z = 1.05
-            torso.keyframe_insert(data_path="location", frame=f1)
+
+        if act == "jump":
+            for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+                obj = rig[p_name]
+                base_z = obj.location.z
+                obj.location.z = base_z
+                obj.keyframe_insert(data_path="location", frame=f0)
+                obj.location.z = base_z + 0.42
+                obj.keyframe_insert(data_path="location", frame=mid)
+                obj.location.z = base_z
+                obj.keyframe_insert(data_path="location", frame=f1)
+        elif act == "wave":
+            arm = rig["arms"]["R"]
+            arm.rotation_euler.y = 0.0
+            arm.keyframe_insert(data_path="rotation_euler", frame=f0)
+            arm.rotation_euler.y = math.radians(-140)
+            arm.keyframe_insert(data_path="rotation_euler", frame=mid)
+            arm.rotation_euler.y = 0.0
+            arm.keyframe_insert(data_path="rotation_euler", frame=f1)
         elif act == "shake":
-            bx = torso.location.x
-            for step_f, dx in ((f0, -0.14), (mid, 0.14), (f1, 0.0)):
-                torso.location.x = bx + dx
-                head.location.x = bx + dx * 1.15
-                torso.keyframe_insert(data_path="location", frame=step_f)
-                head.keyframe_insert(data_path="location", frame=step_f)
+            bx = rig["torso"].location.x
+            for step_f, dx in ((f0, -0.16), (mid, 0.16), (f1, 0.0)):
+                for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+                    rig[p_name].location.x = bx + dx
+                    rig[p_name].keyframe_insert(data_path="location", frame=step_f)
         elif act == "point":
-            arms["R"].rotation_euler.y = math.radians(-85)
-            arms["R"].keyframe_insert(data_path="rotation_euler", frame=mid)
-            arms["R"].rotation_euler.y = 0.0
-            arms["R"].keyframe_insert(data_path="rotation_euler", frame=f1)
+            arm = rig["arms"]["R"]
+            arm.rotation_euler.y = math.radians(-85)
+            arm.keyframe_insert(data_path="rotation_euler", frame=mid)
+            arm.rotation_euler.y = 0.0
+            arm.keyframe_insert(data_path="rotation_euler", frame=f1)
         elif act == "walk":
-            bx = torso.location.x
+            bx = rig["torso"].location.x
             shift = -0.55 if bx > 0 else 0.55
-            torso.location.x = bx + shift
-            head.location.x = bx + shift
-            arms["L"].location.x = bx - 0.34 + shift
-            arms["R"].location.x = bx + 0.34 + shift
-            torso.keyframe_insert(data_path="location", frame=f1)
-            head.keyframe_insert(data_path="location", frame=f1)
-            arms["L"].keyframe_insert(data_path="location", frame=f1)
-            arms["R"].keyframe_insert(data_path="location", frame=f1)
+            for p_name in ("torso", "jacket", "cloak", "head", "hair"):
+                rig[p_name].location.x = bx + shift
+                rig[p_name].keyframe_insert(data_path="location", frame=f1)
+            rig["arms"]["L"].location.x = bx - 0.42 + shift
+            rig["arms"]["R"].location.x = bx + 0.42 + shift
+            rig["arms"]["L"].keyframe_insert(data_path="location", frame=f1)
+            rig["arms"]["R"].keyframe_insert(data_path="location", frame=f1)
 
 with tempfile.TemporaryDirectory() as tmpdir:
     tmp_path = Path(tmpdir)
@@ -535,10 +679,10 @@ def ass_header():
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Pop,{font},88,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,460,1\n"
-        f"Style: Badge,{font},52,&H001A1A22,&H000000FF,&H00C8E3F2,&H00000000,-1,0,0,0,100,100,0,-2,3,18,0,7,90,90,470,1\n"
-        f"Style: Word,{font},104,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,3,2,60,60,440,1\n"
-        f"Style: Title,{font},78,&H001A1A22,&H000000FF,&H00C8E3F2,&H00000000,-1,0,0,0,100,100,0,-1,3,22,0,5,70,70,0,1\n"
+        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
+        f"Style: Badge,{font},48,&H001A1A22,&H000000FF,&H00E8F1F5,&H00000000,-1,0,0,0,100,100,0,0,3,14,0,8,70,70,150,1\n"
+        f"Style: Word,{font},110,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,9,3,2,60,60,540,1\n"
+        f"Style: Title,{font},76,&H001A1A22,&H000000FF,&H00E8F1F5,&H00000000,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,220,1\n"
         f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -579,19 +723,18 @@ def ell_ev(layer, c0, c1, cx, cy, rx, ry, color, **kw):
 
 
 def letterbox_events(total_cs):
-    """Add cinema letterbox bars to frame the action like a widescreen night story."""
     if not CINEMA_LETTERBOX:
         return []
     return [
-        draw_ev(70, 0, total_cs, p_rect(1080, 440), 0, 0, hexcol("#050608")),
-        draw_ev(70, 0, total_cs, p_rect(1080, 440), 0, 1480, hexcol("#050608")),
+        draw_ev(70, 0, total_cs, p_rect(1080, 320), 0, 0, hexcol("#050608")),
+        draw_ev(70, 0, total_cs, p_rect(1080, 320), 0, 1600, hexcol("#050608")),
     ]
 
 
 def caption_events(text, total):
-    """Pop-in captions, 3 words at a time, timed evenly across the audio."""
+    """Centered pop-in captions timed across the audio."""
     words = re.findall(r"\S+", text)
-    chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+    chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
     if not chunks:
         return []
     weights = [max(1, sum(len(w) for w in c)) for c in chunks]
@@ -599,9 +742,9 @@ def caption_events(text, total):
     lines, t = [], 0.0
     for c, w in zip(chunks, weights):
         dur = w * scale
-        txt = " ".join(c).upper().replace("{", "(").replace("}", ")")
-        lines.append(ev(20, t * 100, (t + dur) * 100, "Pop",
-                        r"{\fscx75\fscy75\t(0,140,\fscx100\fscy100)}" + txt))
+        txt = " ".join(c).replace("{", "(").replace("}", ")")
+        lines.append(ev(50, t * 100, (t + dur) * 100, "Pop",
+                        r"{\fscx80\fscy80\t(0,110,\fscx100\fscy100)}" + txt))
         t += dur
     return lines
 
@@ -636,10 +779,10 @@ def loudness(audio, step_cs):
 
 def cartoon_events(total_cs, levels, step_cs, labels, seed):
     rnd = random.Random(seed)
-    bgs = ["#101626", "#16192e", "#0e2229", "#241326", "#13241c", "#241910"]
-    bodies = [("#141722", "#3A4668"), ("#121824", "#4CC9F0"), ("#12201B", "#80ED99"),
+    bgs = ["#16192e", "#2b1926", "#13242c", "#261722", "#16261d", "#291d14"]
+    bodies = [("#11131C", "#FF4D4D"), ("#121824", "#4CC9F0"), ("#12201B", "#80ED99"),
               ("#22121E", "#FF70A6"), ("#1A1326", "#C77DFF")]
-    body_c, body_dark = bodies[seed % len(bodies)]
+    body_c, eye_glow = bodies[seed % len(bodies)]
     k0 = (seed // 7) % len(bgs)
     events = []
 
@@ -648,31 +791,15 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
     for i in range(n):
         c0 = round(i * scene_cs)
         c1 = total_cs if i == n - 1 else round((i + 1) * scene_cs)
-        end = c1 if i == n - 1 else min(total_cs, c1 + 40)
-        fade = "" if i == 0 else r"\fad(350,0)"
+        end = c1 if i == n - 1 else min(total_cs, c1 + 35)
+        fade = "" if i == 0 else r"\fad(250,0)"
         events.append(draw_ev(0, c0, end, p_rect(1080, 1920), 0, 0,
                               hexcol(bgs[(k0 + i) % len(bgs)]), extra=fade))
         label = labels[i].upper().replace("{", "(").replace("}", ")")
         events.append(ev(80, c0, c1, "Badge", label))
 
-    for j in range(9):
-        x = 60 + (j * 131) % 940
-        r = 18 + (j * 17) % 46
-        cyc = 600 + (j % 4) * 100
-        drift = 40 if j % 2 else -40
-        s = j * 90
-        while s < total_cs:
-            e = min(s + cyc, total_cs)
-            events.append(draw_ev(1, s, e, p_ell(r, r), 0, 0, hexcol("#FFE8A3"), alpha=0xD8,
-                                  move=f"{x - r},1980,{x - r + drift},{-2 * r - 40},0,{cyc * 10}"))
-            s += cyc
-
-    events.append(draw_ev(75, 0, total_cs, p_rect(1080, 12), 0, 1468, hexcol("#000000"), alpha=0x80))
-    events.append(draw_ev(76, 0, total_cs, p_rect(1080, 12), 0, 1468, hexcol("#FFE08A"),
-                          extra=rf"\fscx0\t(0,{total_cs * 10},\fscx100)"))
-
-    cx, cy, R = 540, 960, 250
-    events.append(ell_ev(2, 0, total_cs, cx, cy + R + 45, 220, 30, "#000000", alpha=0x90))
+    cx, cy, R = 540, 960, 260
+    events.append(ell_ev(2, 0, total_cs, cx, cy + R + 50, 230, 32, "#000000", alpha=0x90))
     blinks, t = [], rnd.uniform(1.0, 2.5)
     while t < total_cs / 100:
         blinks.append(t)
@@ -687,23 +814,15 @@ def cartoon_events(total_cs, levels, step_cs, labels, seed):
         bx, by = cx, cy + 8 * math.sin(sec * 6.9) - 14 * lv
         rx, ry = R * (1 + 0.03 * lv), R * (1 - 0.025 * lv)
 
-        events.append(ell_ev(4, c0, c1, bx, by, rx, ry, body_c, outline=body_dark, bord=8))
-        for sg in (-1, 1):
-            events.append(ell_ev(5, c0, c1, bx + sg * 150, by + 68, 42, 24, "#FF8FA3", alpha=0x90))
-
+        events.append(ell_ev(4, c0, c1, bx, by, rx, ry, body_c, outline="#07080C", bord=8))
         blink = 0.08 if any(b <= sec < b + 0.18 for b in blinks) else 1.0
         for sg in (-1, 1):
-            ex, ey = bx + sg * 92, by - 45
-            events.append(ell_ev(6, c0, c1, ex, ey, 58, 72 * blink, "#F8FAFC", outline="#111827", bord=4))
+            ex, ey = bx + sg * 95, by - 40
+            events.append(ell_ev(6, c0, c1, ex, ey, 42, 44 * blink, eye_glow))
             if blink > 0.5:
-                px, py = 12 * math.sin(sec * 0.9), 5 * math.sin(sec * 1.3)
-                events.append(ell_ev(7, c0, c1, ex + px, ey + py, 24, 28, "#0F172A"))
-                events.append(ell_ev(8, c0, c1, ex + px + 9, ey + py - 10, 8, 8, "#FFFFFF"))
-
-        mrx, mry = 68 + 18 * lv, 8 + 68 * lv
-        events.append(ell_ev(6, c0, c1, bx, by + 95, mrx, mry, "#3B0D18", outline="#1F060C", bord=5))
-        if lv > 0.4:
-            events.append(ell_ev(7, c0, c1, bx, by + 95 + mry * 0.5, mrx * 0.55, mry * 0.38, "#FF6B81"))
+                events.append(ell_ev(7, c0, c1, ex, ey + 2, 16, 18, "#07080C"))
+        mrx, mry = 64 + 18 * lv, 8 + 62 * lv
+        events.append(ell_ev(6, c0, c1, bx, by + 95, mrx, mry, "#07080C"))
     return events + letterbox_events(total_cs)
 
 
@@ -799,7 +918,7 @@ def build_video(visuals, audio, out, narration="", topic=""):
         build_footage(visuals, audio, out, narration)
 
 
-# ---------------------------------------------------------------- story mode: moody diorama + people
+# ---------------------------------------------------------------- 3D story mode
 VOICE_MAP = {
     "m1": "en-US-GuyNeural",
     "m2": "en-US-ChristopherNeural",
@@ -811,13 +930,37 @@ SETTINGS = ["park", "forest", "street", "room", "space", "beach", "school", "nig
 ACTIONS = ("idle", "wave", "jump", "shake", "point", "walk")
 HAIR_STYLES = ("short", "long", "cap")
 HEXRE = re.compile(r"^#[0-9a-fA-F]{6}$")
-SKINS = ["#171A24", "#1E2230", "#13161F", "#252938", "#191D29"]
-SHIRTS = ["#7A1C24", "#243B55", "#1E4D40", "#5C3A21", "#3B284C", "#5E4B18"]
-PANTS = ["#12151E", "#191D2A", "#1E1815", "#101726", "#181A20"]
-HAIRS = ["#0B0D14", "#12100E", "#1A1710", "#090A0F", "#19110E", "#1C1E26"]
-WORD_COLORS = ["#FFFFFF", "#FFE885", "#9BE7FF"]
-GROUND = 1320
-LINE = "#07080C"
+SKINS = ["#E0AC69", "#F5CBA7", "#C68642", "#8D5524", "#12141C"]
+SHIRTS = ["#6B9AC4", "#D9A7A0", "#12141C", "#E07A5F", "#81B29A", "#F2CC8F"]
+PANTS = ["#264653", "#3A3A5C", "#12141C", "#1D3557", "#444444"]
+HAIRS = ["#12100E", "#E8C547", "#090A0F", "#6B3E26", "#B5532E"]
+
+
+def detect_time_of_day(text, setting):
+    t = (text or "").lower()
+    if any(k in t for k in ("sunset", "dusk", "sundown", "golden hour", "evening")):
+        return "sunset"
+    if any(k in t for k in ("night", "midnight", "moon", "stars", "dark")):
+        return "night"
+    if any(k in t for k in ("sunrise", "morning", "day", "noon", "sunny")):
+        return "day"
+    return "night" if setting in ("night", "space") else ("sunset" if setting in ("street", "beach") else "day")
+
+
+def detect_items(text):
+    t = (text or "").lower()
+    found = set()
+    mapping = {
+        "wings": ("wing", "wings", "angel", "fly", "flying"),
+        "cloak": ("cloak", "cape", "hood", "hoodie", "robe", "reaper", "shadow"),
+        "jacket": ("jacket", "coat", "sweater", "cardigan", "blazer"),
+        "house": ("house", "home", "cabin", "cottage", "mansion", "door", "room", "apartment"),
+        "car": ("car", "truck", "van", "drive", "driving", "road", "street", "headlight"),
+    }
+    for key, words in mapping.items():
+        if any(re.search(r"\b" + re.escape(w) + r"\b", t) for w in words):
+            found.add(key)
+    return found
 
 
 def clean_story(data):
@@ -833,12 +976,19 @@ def clean_story(data):
 
         voice = c.get("voice") if c.get("voice") in VOICE_MAP else list(VOICE_MAP)[i % 4]
         style = c.get("hair_style") if c.get("hair_style") in HAIR_STYLES else HAIR_STYLES[i % 3]
-        chars.append({"name": name, "voice": voice, "skin": col("skin", SKINS), "shirt": col("shirt", SHIRTS),
-                      "pants": col("pants", PANTS), "hair": col("hair", HAIRS), "hair_style": style})
+        props_raw = c.get("props") if isinstance(c.get("props"), list) else []
+        extra_txt = " ".join(str(p) for p in props_raw) + " " + str(c.get("outfit") or "")
+        chars.append({
+            "name": name, "voice": voice, "skin": col("skin", SKINS), "shirt": col("shirt", SHIRTS),
+            "pants": col("pants", PANTS), "hair": col("hair", HAIRS), "hair_style": style,
+            "items": sorted(detect_items(extra_txt)),
+        })
     while len(chars) < 2:
-        chars.append({"name": f"Pal{len(chars) + 1}", "voice": list(VOICE_MAP)[len(chars) % 4],
-                      "skin": SKINS[len(chars)], "shirt": SHIRTS[len(chars)], "pants": PANTS[len(chars)],
-                      "hair": HAIRS[len(chars)], "hair_style": HAIR_STYLES[len(chars) % 3]})
+        chars.append({
+            "name": f"Pal{len(chars) + 1}", "voice": list(VOICE_MAP)[len(chars) % 4],
+            "skin": SKINS[len(chars)], "shirt": SHIRTS[len(chars)], "pants": PANTS[len(chars)],
+            "hair": HAIRS[len(chars)], "hair_style": HAIR_STYLES[len(chars) % 3], "items": [],
+        })
     used = set()
     for ch in chars:
         if ch["voice"] in used:
@@ -861,7 +1011,11 @@ def clean_story(data):
             action = ln.get("action") if ln.get("action") in ACTIONS else "idle"
             lines.append({"who": who, "text": text, "action": action})
         if lines:
-            scenes.append({"setting": setting, "lines": lines})
+            sc_blob = setting + " " + str(sc.get("time_of_day") or "") + " " + " ".join(
+                (sc.get("props") if isinstance(sc.get("props"), list) else []) + [x["text"] for x in lines]
+            )
+            tod = sc.get("time_of_day") if sc.get("time_of_day") in ("sunset", "night", "day") else detect_time_of_day(sc_blob, setting)
+            scenes.append({"setting": setting, "time_of_day": tod, "items": sorted(detect_items(sc_blob)), "lines": lines})
     if not scenes:
         raise ValueError("story has no scenes")
     return chars, scenes
@@ -880,10 +1034,12 @@ def generate_story(premise):
         "\"tags\": list of 5-8 strings,\n"
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
-        "hair_style (one of short, long, cap),\n"
-        "\"scenes\": list of 5 objects with keys setting (one of " + ", ".join(SETTINGS) + ") and lines "
-        "(4 objects with keys who (a character name), text (what they say in funny storybook style, 10-15 words), "
+        "hair_style (one of short, long, cap), and optional props (list from: wings, cloak, jacket),\n"
+        "\"scenes\": list of 5 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
+        "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket), "
+        "and lines (4 objects with keys who (a character name), text (what they say in funny storybook style, 10-15 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
+        "Honor any time of day, weather, clothing, or objects mentioned in the story prompt across the scenes and characters.\n"
         "Total spoken words across all scenes must be between 210 and 250. "
         "Hook viewers immediately in scene one, escalate a silly mix-up across scenes, and land a funny twist ending."
     )
@@ -892,6 +1048,15 @@ def generate_story(premise):
         try:
             data = groq_chat(prompt, json_mode=True, max_tokens=4096, system_prompt=system_prompt)
             chars, scenes = clean_story(data)
+            prem_items = detect_items(premise)
+            prem_tod = detect_time_of_day(premise, scenes[0]["setting"])
+            if prem_items:
+                for sc in scenes:
+                    sc["items"] = sorted(set(sc.get("items") or []) | prem_items)
+                chars[0]["items"] = sorted(set(chars[0].get("items") or []) | (prem_items & {"wings", "cloak", "jacket"}))
+            if any(k in premise.lower() for k in ("sunset", "night", "sunrise", "day")):
+                for sc in scenes:
+                    sc["time_of_day"] = prem_tod
             tags = [str(t) for t in (data.get("tags") or [])][:8] or ["tiktokstory", "storybook", "funny"]
             return {"title": str(data.get("title") or premise)[:90],
                     "description": str(data.get("description") or premise),
@@ -929,7 +1094,7 @@ def build_story_audio(chars, scenes, out_wav):
 
     parts, t = [], 0.0
     for si, sc in enumerate(scenes):
-        lead = 0.9 if si == 0 else 0.8
+        lead = 0.8 if si == 0 else 0.7
         sc["start"] = t
         parts.append(sil_file(lead))
         t += lead
@@ -946,11 +1111,11 @@ def build_story_audio(chars, scenes, out_wav):
             ln["start"], ln["end"] = t, t + d
             parts.append(wav)
             t += d
-            pause = 0.45 if li == last_idx else 0.25
+            pause = 0.4 if li == last_idx else 0.22
             parts.append(sil_file(pause))
             t += pause
-    parts.append(sil_file(0.6))
-    t += 0.6
+    parts.append(sil_file(0.5))
+    t += 0.5
     lst = WORK / "parts.txt"
     lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts))
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
@@ -959,273 +1124,75 @@ def build_story_audio(chars, scenes, out_wav):
         sc["end"] = scenes[si + 1]["start"] if si + 1 < len(scenes) else t
 
 
-def p_rrect(w, h, r):
-    r = max(1.0, min(r, w / 2, h / 2))
-    k = 0.5523 * r
-    f = lambda v: f"{v:.1f}"
-    return (f"m {f(r)} 0 l {f(w - r)} 0 b {f(w - r + k)} 0 {f(w)} {f(r - k)} {f(w)} {f(r)} "
-            f"l {f(w)} {f(h - r)} b {f(w)} {f(h - r + k)} {f(w - r + k)} {f(h)} {f(w - r)} {f(h)} "
-            f"l {f(r)} {f(h)} b {f(r - k)} {f(h)} 0 {f(h - r + k)} 0 {f(h - r)} "
-            f"l 0 {f(r)} b 0 {f(r - k)} {f(r - k)} 0 {f(r)} 0")
+def find_font():
+    if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        return "DejaVu Sans"
+    if os.path.exists("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+        return "Liberation Sans"
+    return "DejaVu Sans"
 
 
-def rrect_ev(layer, c0, c1, x, y, w, h, r, color, outline=None, bord=0, alpha=0):
-    return draw_ev(layer, c0, c1, p_rrect(w, h, r), x, y, hexcol(color),
-                   outline=hexcol(outline) if outline else None, bord=bord, alpha=alpha)
+def hexcol(h):
+    h = h.lstrip("#")
+    return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&".upper()
 
 
-def limb_pts(jx, jy, ang, length, width):
-    a = math.radians(ang)
-    dx, dy = math.sin(a), math.cos(a)
-    px, py = dy, -dx
-    hw = width / 2
-    pts = [(jx + px * hw, jy + py * hw), (jx - px * hw, jy - py * hw),
-           (jx - px * hw + dx * length, jy - py * hw + dy * length),
-           (jx + px * hw + dx * length, jy + py * hw + dy * length)]
-    return pts, (jx + dx * length, jy + dy * length)
+def cs_time(cs):
+    cs = max(0, int(round(cs)))
+    h, r = divmod(cs, 360000)
+    m, r = divmod(r, 6000)
+    s, c = divmod(r, 100)
+    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
 
 
-def poly_ev(layer, c0, c1, pts, color, outline=None, bord=0, alpha=0):
-    mx, my = min(p[0] for p in pts), min(p[1] for p in pts)
-    path = "m " + " l ".join(f"{p[0] - mx:.1f} {p[1] - my:.1f}" for p in pts)
-    return draw_ev(layer, c0, c1, path, mx, my, hexcol(color),
-                   outline=hexcol(outline) if outline else None, bord=bord, alpha=alpha)
+def ass_header():
+    font = find_font()
+    return (
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
+        f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
 
 
-def bg_events(setting, c0, c1, rnd):
-    """Render moody low-light diorama backdrops with glowing practical light sources."""
-    E, G, dur = [], GROUND, c1 - c0
-
-    def R(l, x0, y0, x1, y1, col, a=0):
-        E.append(draw_ev(l, c0, c1, p_rect(x1 - x0, y1 - y0), x0, y0, hexcol(col), alpha=a))
-
-    def O(l, cx, cy, rx, ry, col, a=0):
-        E.append(ell_ev(l, c0, c1, cx, cy, rx, ry, col, alpha=a))
-
-    def glow(cx, cy, r, col="#FFE29A"):
-        O(1, cx, cy, r * 1.45, r * 1.15, col, a=0xC8)
-        O(2, cx, cy, r * 0.75, r * 0.65, col, a=0x75)
-        O(2, cx, cy, r * 0.30, r * 0.30, "#FFFDF5", a=0x18)
-
-    def stars(n, ymax):
-        for _ in range(n):
-            O(1, rnd.randint(20, 1060), rnd.randint(440, ymax), rnd.choice((2, 3)), rnd.choice((2, 3)), "#D8E4FF",
-              a=rnd.choice((0x40, 0x80)))
-
-    R(0, 0, 440, 1080, 1480, "#090C14")
-    if setting in ("park", "forest"):
-        forest = setting == "forest"
-        R(0, 0, 440, 1080, 920, "#101B2D" if not forest else "#0C1A24")
-        R(0, 0, 920, 1080, G, "#18283E" if not forest else "#12242E")
-        glow(830, 600, 130, "#FFE9A8")
-        O(1, 240, G + 30, 560, 220, "#14291E")
-        O(1, 880, G + 45, 520, 200, "#0F2118")
-        xs = (90, 220, 860, 990, 560) if forest else (100, 970)
-        for x in xs:
-            R(2, x - 18, G - 230, x + 18, G - 20, "#2A1B12")
-            O(2, x, G - 285, 110, 115, "#112B1E")
-        if not forest:
-            R(4, 435, G - 62, 645, G - 44, "#4A3222")
-            R(4, 450, G - 44, 468, G, "#2A1E17")
-            R(4, 612, G - 44, 630, G, "#2A1E17")
-        R(3, 0, G, 1080, 1480, "#13291E")
-    elif setting == "street":
-        R(0, 0, 440, 1080, 960, "#1A1625")
-        R(0, 0, 960, 1080, G, "#271E2C")
-        glow(240, 740, 140, "#FFD28E")
-        x = -20
-        while x < 1080:
-            w, h = rnd.randint(150, 240), rnd.randint(360, 620)
-            R(1, x, G - h, x + w, G, "#141824")
-            for wy in range(G - h + 35, G - 60, 75):
-                for wx in range(x + 24, x + w - 40, 56):
-                    lit = rnd.random() < 0.35
-                    if lit:
-                        glow(wx + 15, wy + 20, 42, "#FFD28E")
-                    R(2, wx, wy, wx + 30, wy + 42, "#FFE3A3" if lit else "#1D2233")
-            x += w + rnd.randint(6, 16)
-        R(3, 0, G, 1080, G + 45, "#2C303A")
-        R(3, 0, G + 45, 1080, 1480, "#161920")
-        for x in range(0, 1080, 220):
-            R(4, x, 1410, x + 110, 1422, "#B89B4B", a=0x40)
-    elif setting == "room":
-        R(0, 0, 440, 1080, G, "#181E2E")
-        R(1, 0, G - 32, 1080, G, "#2D1E14")
-        R(3, 0, G, 1080, 1480, "#241912")
-        glow(790, 690, 155, "#FFE5A3")
-        R(1, 690, 560, 920, 840, "#253852")
-        R(2, 800, 560, 810, 840, "#6E85A3")
-        R(2, 690, 695, 920, 705, "#6E85A3")
-        R(2, 740, 960, 980, G, "#3B281B")
-        R(3, 835, 880, 885, 960, "#99D6FF", a=0x40)
-    elif setting == "space":
-        R(0, 0, 440, 1080, 1480, "#060818")
-        stars(45, 1180)
-        glow(790, 620, 150, "#F2CC8F")
-        O(1, 790, 620, 130, 130, "#6E3B2E")
-        R(3, 0, G, 1080, 1480, "#1E2233")
-    elif setting == "beach":
-        R(0, 0, 440, 1080, 880, "#0D1B2E")
-        glow(240, 610, 135, "#FFE8A3")
-        R(1, 0, 880, 1080, G - 30, "#11364A")
-        R(3, 0, G - 30, 1080, 1480, "#3A3322")
-    elif setting == "school":
-        R(0, 0, 440, 1080, G, "#151D2B")
-        R(3, 0, G, 1080, 1480, "#1F2633")
-        R(1, 210, 540, 870, 820, "#232B38")
-        R(2, 230, 560, 850, 800, "#323D4D")
-        glow(540, 500, 95, "#DCE8FF")
-    else:  # night
-        R(0, 0, 440, 1080, 920, "#090F22")
-        R(0, 0, 920, 1080, G, "#121C36")
-        stars(45, 860)
-        glow(820, 580, 135, "#FFF3C4")
-        x = -10
-        while x < 1080:
-            w, h = rnd.randint(170, 260), rnd.randint(240, 420)
-            R(1, x, G - h, x + w, G, "#0C1224")
-            for wy in range(G - h + 30, G - 50, 75):
-                for wx in range(x + 28, x + w - 40, 64):
-                    if rnd.random() < 0.35:
-                        glow(wx + 16, wy + 18, 36, "#FFD166")
-                    R(2, wx, wy, wx + 32, wy + 38, "#FFD166" if rnd.random() < 0.4 else "#121A30")
-            x += w + rnd.randint(6, 28)
-        R(3, 0, G, 1080, 1480, "#101F1A")
-    return E
+def ev(layer, c0, c1, style, text):
+    return f"Dialogue: {layer},{cs_time(c0)},{cs_time(c1)},{style},,0,0,0,,{text}"
 
 
-def make_pose(t, tt, ln, k, speaking, walking, lv, partner_dir):
-    """t: seconds in scene, tt: seconds into the current line."""
-    p = {"dy": 2.5 * math.sin(t * 2.4 + k), "dx": 0.0, "al": -12 + 3 * math.sin(t * 1.7 + k),
-         "ar": 12 - 3 * math.sin(t * 1.9 + k), "ll": 0.0, "lr": 0.0, "wide": False, "surprised": False}
-    if walking:
-        ph = t * 2 * math.pi * 1.9 + k
-        p["ll"], p["lr"] = 22 * math.sin(ph), -22 * math.sin(ph)
-        p["al"], p["ar"] = -12 - 14 * math.sin(ph), 12 - 14 * math.sin(ph)
-        p["dy"] += -9 * abs(math.sin(ph))
-    if speaking:
-        act = ln["action"]
-        p["ar"] = 12 + 34 * lv
-        if act == "wave":
-            p["ar"] = 148 + 22 * math.sin(tt * 2 * math.pi * 3.2)
-        elif act == "jump":
-            p["dy"] += -95 * abs(math.sin(math.pi * tt * 1.5))
-            p["al"], p["ar"] = -(135 + 14 * math.sin(tt * 9)), 135 + 14 * math.sin(tt * 9 + 1)
-            p["surprised"] = True
-        elif act == "shake":
-            p["dx"] = 8 * math.sin(tt * 2 * math.pi * 7)
-            p["al"], p["ar"] = -58, 58
-            p["wide"] = True
-            p["surprised"] = True
-        elif act == "point":
-            if partner_dir > 0:
-                p["ar"] = 92 + 4 * math.sin(tt * 5)
-            else:
-                p["al"] = -(92 + 4 * math.sin(tt * 5))
-    return p
+def p_rect(w, h):
+    return f"m 0 0 l {w:.0f} 0 {w:.0f} {h:.0f} 0 {h:.0f}"
 
 
-def char_events(c0, c1, k, ch, x, s, pose, lv, gaze, blink):
-    """Minimalist dark-silhouette character with expressive eyes inspired by night dioramas."""
-    L, E = 10 + 10 * k, []
-    leg_len, leg_w = 155 * s, 52 * s
-    tw, th, head = 144 * s, 175 * s, 134 * s
-    arm_len, arm_w, hand = 136 * s, 42 * s, 28 * s
-    x += pose["dx"]
-    dy = pose["dy"]
-    gy = GROUND + dy
-    hip_y = gy - leg_len
-    top = hip_y - th
-    air = max(0.0, -dy)
-    E.append(ell_ev(6, c0, c1, x, GROUND + 6, max(20.0, (86 - air * 0.25) * s), 12 * s, "#000000", alpha=0x90))
-    for sg, ang in ((-1, pose["ll"]), (1, pose["lr"])):
-        pts, _ = limb_pts(x + sg * 36 * s, hip_y - 6 * s, ang, leg_len + 6 * s, leg_w)
-        E.append(poly_ev(L, c0, c1, pts, ch["pants"], LINE, 3))
-    E.append(rrect_ev(L + 1, c0, c1, x - tw / 2, top, tw, th, 24 * s, ch["shirt"], LINE, 3))
-    for sg, ang in ((-1, pose["al"]), (1, pose["ar"])):
-        pts, end = limb_pts(x + sg * (tw / 2 - 8 * s), top + 24 * s, ang, arm_len, arm_w)
-        E.append(poly_ev(L + 2, c0, c1, pts, ch["shirt"], LINE, 3))
-        E.append(ell_ev(L + 3, c0, c1, end[0], end[1], hand * 0.55, hand * 0.55, ch["skin"], outline=LINE, bord=2))
-    head_top = top - 6 * s - head
-    E.append(ell_ev(L + 4, c0, c1, x, head_top + head / 2, head / 2, head / 2, ch["skin"], outline=LINE, bord=3))
-    hs = ch["hair_style"]
-    if hs == "cap":
-        E.append(rrect_ev(L + 5, c0, c1, x - head * 0.48, head_top - 4 * s, head * 0.96, head * 0.30, 16 * s, ch["hair"], LINE, 2))
-    elif hs == "long":
-        for sg in (-1, 1):
-            E.append(rrect_ev(L + 3, c0, c1, x + sg * (head * 0.42) - 14 * s, head_top + head * 0.35, 28 * s, 105 * s,
-                              12 * s, ch["hair"], LINE, 2))
-    ey = head_top + head * 0.48
-    eye_scale = 1.25 if pose.get("surprised") else 1.0
-    for sg in (-1, 1):
-        ex = x + sg * 28 * s + gaze * 5 * s
-        E.append(ell_ev(L + 6, c0, c1, ex, ey, 14 * s * eye_scale, max(2.0, 19 * s * eye_scale * blink), "#F5F7FA"))
-        if blink > 0.5:
-            E.append(ell_ev(L + 7, c0, c1, ex + gaze * 3 * s, ey + 2 * s, 7 * s, 9 * s, "#0B0E17"))
-    my = head_top + head * 0.78
-    if pose["wide"]:
-        lv = max(lv, 0.75)
-    if lv > 0.12:
-        E.append(ell_ev(L + 6, c0, c1, x, my, 14 * s * (1 + 0.15 * lv), (4 + 18 * lv) * s, "#F5F7FA", alpha=0x30))
-    return E
+def letterbox_events(total_cs):
+    if not CINEMA_LETTERBOX:
+        return []
+    return [
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,0)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,1600)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
+    ]
 
 
-def ease(u):
-    u = max(0.0, min(1.0, u))
-    return u * u * (3 - 2 * u)
-
-
-def plan_motion(chars, scenes):
-    n = len(chars)
-    slots = {2: [340, 740], 3: [240, 540, 840]}[n]
-    plans = []
-    for sc in scenes:
-        s0 = int(round(sc["start"] * 100))
-        segs, last = {}, {}
-        for k in range(n):
-            segs[k] = [(s0, s0 + 80, -230 if k % 2 == 0 else 1310, slots[k])]
-            last[k] = slots[k]
-        for ln in sc["lines"]:
-            if ln["action"] != "walk":
-                continue
-            k = ln["who"]
-            a = int(round(ln["start"] * 100))
-            b = min(int(round(ln["end"] * 100)), a + 100)
-            others = [last[j] for j in range(n) if j != k]
-            nearest = min(others, key=lambda v: abs(v - last[k]))
-            sign = 1 if nearest > last[k] else -1
-            tx = last[k]
-            for direction in (sign, -sign):
-                for dist in (130, 100, 70):
-                    cand = max(150, min(930, last[k] + direction * dist))
-                    if abs(cand - last[k]) >= 50 and all(abs(cand - o) >= 190 for o in others):
-                        tx = cand
-                        break
-                if tx != last[k]:
-                    break
-            segs[k].append((a, b, last[k], tx))
-            last[k] = tx
-        plans.append(segs)
-    return plans
-
-
-def xpos(segs, cs):
-    x, walking = segs[0][2], False
-    for a, b, x0, x1 in segs:
-        if cs >= b:
-            x = x1
-        elif cs >= a:
-            return x0 + (x1 - x0) * ease((cs - a) / max(1, b - a)), True
-        else:
-            return x0, False
-    return x, walking
-
-
-def active_line(sc, t):
-    for ln in sc["lines"]:
-        if ln["start"] <= t < ln["end"]:
-            return ln
-    return None
+def caption_events(text, total):
+    """Centered pop-in captions timed across the audio."""
+    words = re.findall(r"\S+", text)
+    chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
+    if not chunks:
+        return []
+    weights = [max(1, sum(len(w) for w in c)) for c in chunks]
+    scale = total / max(1, sum(weights))
+    lines, t = [], 0.0
+    for c, w in zip(chunks, weights):
+        dur = w * scale
+        txt = " ".join(c).replace("{", "(").replace("}", ")")
+        lines.append(ev(50, t * 100, (t + dur) * 100, "Pop",
+                        r"{\fscx80\fscy80\t(0,110,\fscx100\fscy100)}" + txt))
+        t += dur
+    return lines
 
 
 def resolve_blender_script():
@@ -1245,121 +1212,31 @@ def build_story(story, out):
     total = duration(voice)
     total_cs = int(round(total * 100))
 
-    if RENDER_ENGINE == "blender":
-        spec_path = WORK / "story_spec.json"
-        spec_path.write_text(json.dumps({
-            "title": story["title"],
-            "duration": total,
-            "fps": 30,
-            "width": 1080,
-            "height": 1920,
-            "characters": chars,
-            "scenes": scenes,
-        }, indent=2), encoding="utf-8")
-        raw_3d = WORK / "render_3d.mp4"
-        script_path = resolve_blender_script()
-        subprocess.run(
-            [BLENDER_BIN, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
-            check=True,
-        )
-        lines_3d = []
-        for sc in scenes:
-            for ln in sc["lines"]:
-                lines_3d.extend(caption_events(ln["text"], total))
-        (WORK / "captions.ass").write_text(
-            ass_header() + "\n".join(caption_events(" ".join(ln["text"] for sc in scenes for ln in sc["lines"]), total)) + "\n",
-            encoding="utf-8",
-        )
-        subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_3d), "-i", str(voice),
-             "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-            check=True, cwd=str(WORK),
-        )
-        return
-
-    step = 10
-    levels = loudness(voice, step)
-    levels += [0.0] * max(0, total_cs // step + 2 - len(levels))
-    seed = int(hashlib.md5(story["title"].encode()).hexdigest()[:8], 16)
-    n = len(chars)
-    s = 1.15 if n <= 2 else 0.95
-    plans = plan_motion(chars, scenes)
-    events = []
-    for si, sc in enumerate(scenes):
-        c_a = int(round(sc["start"] * 100))
-        c_b = total_cs if si == len(scenes) - 1 else int(round(scenes[si + 1]["start"] * 100))
-        events += bg_events(sc["setting"], c_a, c_b, random.Random(seed + si))
-        badge_txt = f"SCENE {si + 1}  {sc['setting'].upper()}".replace("{", "(").replace("}", ")")
-        events.append(ev(80, c_a, c_b, "Badge", badge_txt))
-        if si > 0:
-            events.append(draw_ev(60, c_a, c_a + 45, p_rect(1080, 1920), 0, 0, hexcol("#050608"), extra=r"\fad(0,400)"))
-        for k, ch in enumerate(chars):
-            rnd = random.Random(seed + 100 * si + k)
-            blinks, bt = [], rnd.uniform(1.0, 3.0)
-            while bt < (c_b - c_a) / 100 + 1:
-                blinks.append(bt)
-                bt += rnd.uniform(2.0, 4.2)
-            i = c_a // step
-            while i * step < c_b:
-                c0 = i * step
-                x, walking = xpos(plans[si][k], c0)
-                ln = active_line(sc, c0 / 100)
-                speaking = ln is not None and ln["who"] == k
-                span = 1
-                if not (speaking or walking) and i % 2 == 0 and c0 + 2 * step <= c_b:
-                    _, w2 = xpos(plans[si][k], c0 + step)
-                    ln2 = active_line(sc, (c0 + step) / 100)
-                    if not w2 and not (ln2 is not None and ln2["who"] == k):
-                        span = 2
-                c1 = min(c0 + span * step, c_b)
-                if c1 <= c0:
-                    break
-                rel = (c0 - c_a) / 100
-                partner = ln["who"] if (ln is not None and ln["who"] != k) else (k + 1) % n
-                px, _ = xpos(plans[si][partner], c0)
-                gaze = 1 if px > x else -1
-                tt = (c0 / 100 - ln["start"]) if ln is not None else 0.0
-                lv = levels[i] if speaking else 0.0
-                pose = make_pose(rel, tt, ln, k, speaking, walking, lv, gaze)
-                blink = 0.1 if any(b <= rel < b + 0.16 for b in blinks) else 1.0
-                events += char_events(c0, c1, k, ch, x, s, pose, lv, gaze, blink)
-                i += span
-
-    for sc in scenes:
-        for ln in sc["lines"]:
-            groups, cur = [], []
-            for w in ln["text"].split():
-                cur.append(w)
-                if sum(len(x) for x in cur) >= 7 or len(cur) == 2:
-                    groups.append(cur)
-                    cur = []
-            if cur:
-                groups.append(cur)
-            if not groups:
-                continue
-            weights = [max(1, sum(len(w) + 1 for w in g)) for g in groups]
-            scale = (ln["end"] - ln["start"]) / max(1, sum(weights))
-            t = ln["start"]
-            col = hexcol(WORD_COLORS[ln["who"] % 3])
-            for g, w in zip(groups, weights):
-                d = w * scale
-                txt = " ".join(g).upper().replace("{", "(").replace("}", ")")
-                events.append(ev(50, t * 100, (t + d) * 100, "Word",
-                                 rf"{{\1c{col}\fscx75\fscy75\t(0,120,\fscx100\fscy100)}}{txt}"))
-                t += d
-    title = story["title"].upper().replace("{", "(").replace("}", ")")
-    events.append(ev(82, 0, 240, "Title", r"{\fscx75\fscy75\t(0,180,\fscx100\fscy100)\fad(0,300)}" + title))
-    events.append(draw_ev(75, 0, total_cs, p_rect(1080, 12), 0, 1468, hexcol("#000000"), alpha=0x80))
-    events.append(draw_ev(76, 0, total_cs, p_rect(1080, 12), 0, 1468, hexcol("#FFE08A"),
-                          extra=rf"\fscx0\t(0,{total_cs * 10},\fscx100)"))
-    events += letterbox_events(total_cs)
-    (WORK / "captions.ass").write_text(ass_header() + "\n".join(events) + "\n", encoding="utf-8")
+    spec_path = WORK / "story_spec.json"
+    spec_path.write_text(json.dumps({
+        "title": story["title"],
+        "duration": total,
+        "fps": 30,
+        "width": 1080,
+        "height": 1920,
+        "characters": chars,
+        "scenes": scenes,
+    }, indent=2), encoding="utf-8")
+    raw_3d = WORK / "render_3d.mp4"
+    script_path = resolve_blender_script()
     subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
-         "-i", str(voice), "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        [BLENDER_BIN, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
+        check=True,
+    )
+    all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc["lines"])
+    ass_lines = caption_events(all_lines_text, total) + letterbox_events(total_cs)
+    (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw_3d), "-i", str(voice),
+         "-vf", "ass=captions.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
-        check=True, cwd=str(WORK))
+        check=True, cwd=str(WORK),
+    )
 
 
 # ---------------------------------------------------------------- upload + main
@@ -1464,7 +1341,7 @@ def parse_args():
     p.add_argument("--privacy", choices=["private", "unlisted", "public"], default=PRIVACY)
     p.add_argument("--music", default=BG_MUSIC, help="Optional background music audio file")
     p.add_argument("--topic", default=FORCED_TOPIC, help="Override topic selection for a single run")
-    p.add_argument("--engine", choices=["ass", "blender"], default=RENDER_ENGINE)
+    p.add_argument("--engine", choices=["blender"], default="blender")
     args = p.parse_args()
     STYLE = args.style
     DRY_RUN = args.dry_run
