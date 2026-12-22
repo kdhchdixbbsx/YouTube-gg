@@ -1,5 +1,5 @@
 """Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> animated video -> upload."""
-import argparse, array, hashlib, json, logging, math, os, pathlib, random, re, subprocess, sys, time
+import argparse, array, hashlib, json, logging, math, os, pathlib, random, re, shutil, subprocess, sys, time
 from collections import Counter
 
 NICHE = "viral funny TikTok-style storybook twists"
@@ -1124,83 +1124,46 @@ def build_story_audio(chars, scenes, out_wav):
         sc["end"] = scenes[si + 1]["start"] if si + 1 < len(scenes) else t
 
 
-def find_font():
-    if os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
-        return "DejaVu Sans"
-    if os.path.exists("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
-        return "Liberation Sans"
-    return "DejaVu Sans"
-
-
-def hexcol(h):
-    h = h.lstrip("#")
-    return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&".upper()
-
-
-def cs_time(cs):
-    cs = max(0, int(round(cs)))
-    h, r = divmod(cs, 360000)
-    m, r = divmod(r, 6000)
-    s, c = divmod(r, 100)
-    return f"{h}:{m:02d}:{s:02d}.{c:02d}"
-
-
-def ass_header():
-    font = find_font()
-    return (
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
-        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
-        f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
-
-
-def ev(layer, c0, c1, style, text):
-    return f"Dialogue: {layer},{cs_time(c0)},{cs_time(c1)},{style},,0,0,0,,{text}"
-
-
-def p_rect(w, h):
-    return f"m 0 0 l {w:.0f} 0 {w:.0f} {h:.0f} 0 {h:.0f}"
-
-
-def letterbox_events(total_cs):
-    if not CINEMA_LETTERBOX:
-        return []
-    return [
-        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,0)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
-        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,1600)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
-    ]
-
-
-def caption_events(text, total):
-    """Centered pop-in captions timed across the audio."""
-    words = re.findall(r"\S+", text)
-    chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
-    if not chunks:
-        return []
-    weights = [max(1, sum(len(w) for w in c)) for c in chunks]
-    scale = total / max(1, sum(weights))
-    lines, t = [], 0.0
-    for c, w in zip(chunks, weights):
-        dur = w * scale
-        txt = " ".join(c).replace("{", "(").replace("}", ")")
-        lines.append(ev(50, t * 100, (t + dur) * 100, "Pop",
-                        r"{\fscx80\fscy80\t(0,110,\fscx100\fscy100)}" + txt))
-        t += dur
-    return lines
-
-
 def resolve_blender_script():
     if BLENDER_SCRIPT:
         return pathlib.Path(BLENDER_SCRIPT)
     script_path = WORK / "diorama_gen.py"
     script_path.write_text(BLENDER_INLINE_SCRIPT.lstrip(), encoding="utf-8")
     return script_path
+
+
+def _fallback_story_video(story, voice, total, out):
+    """Fallback 2D story video using ffmpeg + ASS captions when Blender is unavailable."""
+    total_cs = int(round(total * 100))
+    scenes = story.get("scenes") or []
+    n = max(1, len(scenes))
+    scene_cs = total_cs / n
+    bgs = ["#16192e", "#2b1926", "#13242c", "#261722", "#16261d"]
+    seed = int(hashlib.md5((story.get("title") or "story").encode()).hexdigest()[:8], 16)
+    k0 = seed % len(bgs)
+
+    bg_events = []
+    for i, sc in enumerate(scenes):
+        c0 = round(i * scene_cs)
+        c1 = total_cs if i == n - 1 else round((i + 1) * scene_cs)
+        end = c1 if i == n - 1 else min(total_cs, c1 + 35)
+        fade = "" if i == 0 else r"\fad(250,0)"
+        bg_events.append(draw_ev(0, c0, end, p_rect(1080, 1920), 0, 0,
+                               hexcol(bgs[(k0 + i) % len(bgs)]), extra=fade))
+        setting_label = str(sc.get("setting") or f"Scene {i + 1}").upper().replace("{", "(").replace("}", ")")
+        bg_events.append(ev(80, c0, c1, "Badge", setting_label))
+
+    all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc.get("lines") or [])
+    ass_lines = bg_events + caption_events(all_lines_text, total) + letterbox_events(total_cs)
+    (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={total:.2f}",
+         "-i", str(voice), "-vf", "ass=captions.ass",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "192k", "-shortest", str(out)],
+        check=True, cwd=str(WORK),
+    )
 
 
 def build_story(story, out):
@@ -1211,6 +1174,12 @@ def build_story(story, out):
     voice = mix_music_if_configured(raw_voice, WORK / "voice_mixed.wav")
     total = duration(voice)
     total_cs = int(round(total * 100))
+
+    blender_exe = shutil.which(BLENDER_BIN) or (BLENDER_BIN if os.path.isfile(BLENDER_BIN) else None)
+    if not blender_exe:
+        log.warning("Blender binary '%s' not found; falling back to ffmpeg story video", BLENDER_BIN)
+        _fallback_story_video(story, voice, total, out)
+        return
 
     spec_path = WORK / "story_spec.json"
     spec_path.write_text(json.dumps({
@@ -1224,10 +1193,16 @@ def build_story(story, out):
     }, indent=2), encoding="utf-8")
     raw_3d = WORK / "render_3d.mp4"
     script_path = resolve_blender_script()
-    subprocess.run(
-        [BLENDER_BIN, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [blender_exe, "--background", "--python", str(script_path), "--", str(spec_path), str(raw_3d)],
+            check=True,
+        )
+    except FileNotFoundError:
+        log.warning("Blender failed to launch ('%s'); falling back to ffmpeg story video", blender_exe)
+        _fallback_story_video(story, voice, total, out)
+        return
+
     all_lines_text = " ".join(ln["text"] for sc in scenes for ln in sc["lines"])
     ass_lines = caption_events(all_lines_text, total) + letterbox_events(total_cs)
     (WORK / "captions.ass").write_text(ass_header() + "\n".join(ass_lines) + "\n", encoding="utf-8")
