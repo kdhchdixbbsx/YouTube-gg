@@ -31,7 +31,7 @@ def _extract_json_obj(text):
         raise
 
 
-def groq_chat(prompt, json_mode=True):
+def groq_chat(prompt, json_mode=True, max_tokens=2500):
     """Send a chat completion request to Groq, log errors, and retry cleanly."""
     import requests
     models = [GROQ_MODEL]
@@ -45,6 +45,7 @@ def groq_chat(prompt, json_mode=True):
             payload = {
                 "model": model_name,
                 "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": max_tokens,
             }
             if use_json_mode:
                 payload["response_format"] = {"type": "json_object"}
@@ -87,7 +88,7 @@ def new_premise(recent):
     last = None
     for _ in range(3):
         try:
-            parsed = groq_chat(prompt, json_mode=True)
+            parsed = groq_chat(prompt, json_mode=True, max_tokens=400)
             premise = " ".join(str(parsed["premise"]).split())
             if premise and premise not in recent:
                 return premise
@@ -120,7 +121,7 @@ Return ONLY a JSON object with these keys:
 "tags": list of 5-8 strings,
 "narration": 110-140 words, spoken style, strong hook in the first sentence, accurate facts only, no emojis,
 "visuals": list of 5 short phrases (1-3 words each) naming the key subject of each part of the story."""
-    return groq_chat(prompt, json_mode=True)
+    return groq_chat(prompt, json_mode=True, max_tokens=1500)
 
 
 # ---------------------------------------------------------------- voice
@@ -527,7 +528,7 @@ def generate_story(premise):
     last = None
     for attempt in range(3):
         try:
-            data = groq_chat(prompt, json_mode=True)
+            data = groq_chat(prompt, json_mode=True, max_tokens=2500)
             chars, scenes = clean_story(data)
             tags = [str(t) for t in (data.get("tags") or [])][:8] or ["tiktokstory", "storybook", "funny"]
             return {"title": str(data.get("title") or premise)[:90],
