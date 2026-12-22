@@ -46,11 +46,11 @@ if len(args) < 2:
 spec_path, out_mp4 = Path(args[0]), Path(args[1])
 spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
-fps = int(spec.get("fps") or 24)
+fps = int(spec.get("fps") or 20)
 duration = float(spec.get("duration") or 10.0)
 total_frames = max(1, int(round(duration * fps)))
-width = int(spec.get("width") or 1080)
-height = int(spec.get("height") or 1920)
+width = int(spec.get("width") or 720)
+height = int(spec.get("height") or 1280)
 chars = spec.get("characters") or []
 scenes = spec.get("scenes") or []
 
@@ -122,7 +122,7 @@ def detect_items(text):
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
-scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "8")
+scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "6")
 scene.cycles.use_denoising = True
 scene.cycles.max_bounces = 4
 scene.cycles.diffuse_bounces = 2
@@ -207,7 +207,6 @@ sky = bpy.context.active_object
 sky.scale = (16.0, 0.3, 7.0)
 sky.data.materials.append(sky_mat)
 
-# Optional 3D House prop
 house_parts = []
 house_mat = make_mat("HouseWallMat", "#5C4033", roughness=0.72)
 roof_mat = make_mat("HouseRoofMat", "#2B2D42", roughness=0.68)
@@ -228,7 +227,6 @@ h_win.scale = (0.55, 0.08, 0.55)
 h_win.data.materials.append(glow_mat)
 house_parts.append(h_win)
 
-# Optional 3D Car prop
 car_parts = []
 car_mat = make_mat("CarBodyMat", "#8D2B32", roughness=0.38)
 cabin_mat = make_mat("CarCabinMat", "#1D263B", roughness=0.25)
@@ -269,7 +267,6 @@ def set_hidden(objs, hidden, frame):
         o.keyframe_insert(data_path="hide_viewport", frame=frame)
 
 
-# 3D Characters + optional Jacket, Cloak, and Wings per character
 slots = {2: [-1.1, 1.1], 3: [-1.75, 0.0, 1.75]}.get(len(chars), [-1.1, 1.1])
 char_rigs = []
 for idx, ch in enumerate(chars[:3]):
@@ -384,14 +381,12 @@ for si, sc in enumerate(scene_list):
     cam_obj.keyframe_insert(data_path="location", frame=f_sc)
     cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_sc)
 
-    # Subtle cinematic push-in across each scene
     drift_loc = (c_loc[0] * 0.92, c_loc[1] + 0.35, c_loc[2])
     cam_obj.location = drift_loc
     cam_obj.rotation_euler = (Vector(c_tgt) - Vector(drift_loc)).to_track_quat("-Z", "Y").to_euler()
     cam_obj.keyframe_insert(data_path="location", frame=f_next)
     cam_obj.keyframe_insert(data_path="rotation_euler", frame=f_next)
 
-# Subtle breathing/alive idle motion across the whole clip
 for idx, rig in enumerate(char_rigs):
     bx = rig["base_x"]
     for part in (rig["torso"], rig["jacket"], rig["cloak"], rig["head"], rig["hair"]) + tuple(rig["wings"]):
@@ -418,7 +413,6 @@ for sc in scene_list:
         mid = (f0 + f1) // 2
         act = ln.get("action", "idle")
 
-        # Slight head nod when speaking
         rig["head"].rotation_euler.x = math.radians(-6)
         rig["head"].keyframe_insert(data_path="rotation_euler", frame=mid)
         rig["head"].rotation_euler.x = 0.0
@@ -703,10 +697,10 @@ def clean_story(data):
             continue
         setting = sc.get("setting") if sc.get("setting") in SETTINGS else SETTINGS[si % len(SETTINGS)]
         lines = []
-        for ln in (sc.get("lines") or [])[:4]:
+        for ln in (sc.get("lines") or [])[:3]:
             if not isinstance(ln, dict):
                 continue
-            text = " ".join(str(ln.get("text") or "").split()[:18])
+            text = " ".join(str(ln.get("text") or "").split()[:15])
             if not text:
                 continue
             who = by_name.get(str(ln.get("who") or "").strip().lower(), len(lines) % len(chars))
@@ -737,12 +731,12 @@ def generate_story(premise):
         "\"characters\": list of 2-3 objects with keys name (short first name), voice (one of m1, m2, f1, f2, "
         "different for each character), skin, shirt, pants, hair (all hex colors like #AABBCC), "
         "hair_style (one of short, long, cap), and optional props (list from: wings, cloak, jacket),\n"
-        "\"scenes\": list of 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
+        "\"scenes\": list of 3 or 4 objects with keys setting (one of " + ", ".join(SETTINGS) + "), "
         "time_of_day (one of sunset, night, day), optional props (list from: house, car, wings, cloak, jacket), "
-        "and lines (2 or 3 objects with keys who (a character name), text (what they say in funny storybook style, 8-12 words), "
+        "and lines (2 objects with keys who (a character name), text (what they say in funny storybook style, 8-12 words), "
         "action (one of idle, wave, jump, shake, point, walk)).\n"
         "Honor any time of day, weather, clothing, or objects mentioned in the story prompt across the scenes and characters.\n"
-        "Total spoken words across all scenes must be between 85 and 115. "
+        "Total spoken words across all scenes must be between 65 and 90. "
         "Hook viewers immediately in scene one, escalate a silly mix-up quickly, and land a funny twist ending."
     )
     last = None
@@ -860,7 +854,7 @@ def build_story_audio(chars, scenes, out_wav):
 
     parts, t = [], 0.0
     for si, sc in enumerate(scenes):
-        lead = 0.65 if si == 0 else 0.55
+        lead = 0.6 if si == 0 else 0.5
         sc["start"] = t
         parts.append(sil_file(lead))
         t += lead
@@ -874,11 +868,11 @@ def build_story_audio(chars, scenes, out_wav):
             ln["start"], ln["end"] = t, t + d
             parts.append(wav)
             t += d
-            pause = 0.3 if li == last_idx else 0.18
+            pause = 0.28 if li == last_idx else 0.16
             parts.append(sil_file(pause))
             t += pause
-    parts.append(sil_file(0.4))
-    t += 0.4
+    parts.append(sil_file(0.35))
+    t += 0.35
 
     lst = WORK / "parts.txt"
     lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts), encoding="utf-8")
@@ -919,12 +913,12 @@ def cs_time(cs):
 def ass_header():
     font = find_font()
     return (
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n"
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Pop,{font},96,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,560,1\n"
+        f"Style: Pop,{font},68,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,50,50,370,1\n"
         f"Style: Draw,{font},20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -943,8 +937,8 @@ def letterbox_events(total_cs):
     if not CINEMA_LETTERBOX:
         return []
     return [
-        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,0)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
-        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,1600)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(1080, 320) + r"{\p0}"),
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,0)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(720, 210) + r"{\p0}"),
+        ev(70, 0, total_cs, "Draw", rf"{{\an7\pos(0,1070)\p1\1c{hexcol('#050608')}\bord0\shad0}}" + p_rect(720, 210) + r"{\p0}"),
     ]
 
 
@@ -993,9 +987,9 @@ def build_story(story, out):
     spec_path.write_text(json.dumps({
         "title": story["title"],
         "duration": total,
-        "fps": 24,
-        "width": 1080,
-        "height": 1920,
+        "fps": 20,
+        "width": 720,
+        "height": 1280,
         "characters": chars,
         "scenes": scenes,
     }, indent=2), encoding="utf-8")
