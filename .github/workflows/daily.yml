@@ -30,7 +30,7 @@ jobs:
       - name: Install Blender and FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends blender ffmpeg
+          sudo apt-get install -y --no-install-recommends blender ffmpeg xvfb
       - run: pip install -r requirements.txt
       - name: Make video
         env:
@@ -44,7 +44,7 @@ jobs:
           AI_DISCLOSURE: ${{ vars.AI_DISCLOSURE }}
           BLENDER_SAMPLES: ${{ inputs.samples || '8' }}
           DRY_RUN: ${{ inputs.dry_run }}
-        run: python run.py --engine blender
+        run: xvfb-run -a python run.py --engine blender
       - name: Save preview video
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
