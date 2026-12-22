@@ -1,6 +1,7 @@
 """Daily YouTube Shorts 3D pipeline: topic -> 3D story script (Groq) -> voice -> Blender 3D -> upload."""
 import argparse, json, logging, os, pathlib, re, shutil, subprocess, sys, time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"
@@ -121,9 +122,15 @@ def detect_items(text):
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
-scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "20")
+scene.cycles.samples = int(os.environ.get("BLENDER_SAMPLES") or "12")
 scene.cycles.use_denoising = True
+scene.cycles.max_bounces = 4
+scene.cycles.diffuse_bounces = 2
+scene.cycles.glossy_bounces = 2
+scene.cycles.transmission_bounces = 2
+scene.cycles.transparent_max_bounces = 4
 scene.render.image_settings.file_format = "PNG"
+scene.render.image_settings.compression = 15
 scene.render.resolution_x = width
 scene.render.resolution_y = height
 scene.render.resolution_percentage = 100
@@ -777,6 +784,21 @@ def tts_line(text, voice_key, out_mp3):
         gTTS(text, lang="en", tld=GTTS_TLD[voice_key]).save(str(out_mp3))
 
 
+def _render_single_line(si, li, text, voice_key):
+    mp3 = WORK / f"l{si}_{li}.mp3"
+    wav = WORK / f"l{si}_{li}.wav"
+    tts_line(text, voice_key, mp3)
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(mp3), "-ar", "24000", "-ac", "1",
+            "-c:a", "pcm_s16le", str(wav),
+        ],
+        check=True,
+    )
+    return si, li, wav, duration(wav)
+
+
 def build_story_audio(chars, scenes, out_wav):
     WORK.mkdir(exist_ok=True)
     sil = {}
@@ -785,10 +807,31 @@ def build_story_audio(chars, scenes, out_wav):
         key = f"{secs:.2f}"
         if key not in sil:
             p = WORK / f"sil_{key}.wav"
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
-                            "-t", key, "-c:a", "pcm_s16le", str(p)], check=True)
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+                    "-t", key, "-c:a", "pcm_s16le", str(p),
+                ],
+                check=True,
+            )
             sil[key] = p
         return sil[key]
+
+    tasks = []
+    for si, sc in enumerate(scenes):
+        for li, ln in enumerate(sc["lines"]):
+            tasks.append((si, li, ln["text"], chars[ln["who"]]["voice"]))
+
+    durations = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(_render_single_line, si, li, text, voice_key)
+            for si, li, text, voice_key in tasks
+        ]
+        for fut in as_completed(futures):
+            si, li, _wav, d = fut.result()
+            durations[(si, li)] = d
 
     parts, t = [], 0.0
     for si, sc in enumerate(scenes):
@@ -801,11 +844,8 @@ def build_story_audio(chars, scenes, out_wav):
             if li == last_idx and li > 0:
                 parts.append(sil_file(0.35))
                 t += 0.35
-            mp3, wav = WORK / f"l{si}_{li}.mp3", WORK / f"l{si}_{li}.wav"
-            tts_line(ln["text"], chars[ln["who"]]["voice"], mp3)
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(mp3), "-ar", "24000", "-ac", "1",
-                            "-c:a", "pcm_s16le", str(wav)], check=True)
-            d = duration(wav)
+            wav = WORK / f"l{si}_{li}.wav"
+            d = durations[(si, li)]
             ln["start"], ln["end"] = t, t + d
             parts.append(wav)
             t += d
@@ -814,10 +854,17 @@ def build_story_audio(chars, scenes, out_wav):
             t += pause
     parts.append(sil_file(0.5))
     t += 0.5
+
     lst = WORK / "parts.txt"
-    lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts))
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
-                    "-c", "copy", str(out_wav)], check=True)
+    lst.write_text("".join(f"file '{p.resolve()}'\n" for p in parts), encoding="utf-8")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", str(lst),
+            "-c", "copy", str(out_wav),
+        ],
+        check=True,
+    )
     for si, sc in enumerate(scenes):
         sc["end"] = scenes[si + 1]["start"] if si + 1 < len(scenes) else t
 
