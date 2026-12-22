@@ -1,5 +1,6 @@
 """Daily YouTube Shorts pipeline: topic -> script (Groq) -> voice -> animated video -> upload."""
 import array, hashlib, json, math, os, pathlib, random, re, subprocess, sys, time
+from collections import Counter
 
 NICHE = "viral funny TikTok-style storybook twists"
 STYLE = "story"                         # "story" = cartoon people acting out a movie prompt, "cartoon" = talking mascot, "footage" = stock footage
@@ -11,6 +12,8 @@ GROQ_FALLBACK_MODEL = os.environ.get("GROQ_FALLBACK_MODEL") or "llama-3.3-70b-ve
 PRIVACY = os.environ.get("PRIVACY") or "private"   # private / unlisted / public
 AI_DISCLOSURE = (os.environ.get("AI_DISCLOSURE") or "false").lower() == "true"
 DRY_RUN = (os.environ.get("DRY_RUN") or "").lower() == "true"
+YT_REGION = os.environ.get("YT_REGION") or "US"
+TRENDING_HASHTAG_COUNT = int(os.environ.get("TRENDING_HASHTAG_COUNT") or "4")
 
 ROOT = pathlib.Path(__file__).parent
 WORK = ROOT / "work"
@@ -1012,6 +1015,46 @@ def build_story(story, out):
 
 
 # ---------------------------------------------------------------- upload + main
+def fetch_trending_hashtags(region_code=YT_REGION, limit=TRENDING_HASHTAG_COUNT):
+    """Return top trending #hashtags from YouTube's mostPopular chart, with a fallback."""
+    fallback = ["#FunnyStory", "#Storytime", "#PlotTwist", "#Relatable"]
+    try:
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+
+        creds = Credentials(
+            None,
+            refresh_token=os.environ["YT_REFRESH_TOKEN"],
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=os.environ["YT_CLIENT_ID"],
+            client_secret=os.environ["YT_CLIENT_SECRET"],
+            scopes=["https://www.googleapis.com/auth/youtube.upload"],
+        )
+        yt = build("youtube", "v3", credentials=creds)
+        resp = yt.videos().list(
+            part="snippet",
+            chart="mostPopular",
+            regionCode=region_code,
+            maxResults=25,
+        ).execute()
+
+        counts = Counter()
+        for item in resp.get("items", []):
+            snip = item.get("snippet") or {}
+            blob = f"{snip.get('title', '')}\n{snip.get('description', '')}"
+            for raw_tag in re.findall(r"#([A-Za-z0-9_]{2,40})", blob):
+                tag_low = raw_tag.lower()
+                if tag_low in {"shorts", "short", "fyp", "foryou", "foryoupage", "viral"}:
+                    continue
+                counts[tag_low] += 1
+
+        trending = [f"#{t}" for t, _ in counts.most_common(limit)]
+        return trending or fallback
+    except Exception as e:
+        print("Trending hashtag lookup failed, using fallback:", e)
+        return fallback
+
+
 def upload(video, meta):
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
@@ -1025,12 +1068,22 @@ def upload(video, meta):
         scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     yt = build("youtube", "v3", credentials=creds)
+
+    trending_tags = fetch_trending_hashtags()
+    hashtag_line = " ".join(["#Shorts"] + trending_tags)
     credit = "\nFootage: Pixabay" if STYLE == "footage" else ""
+
+    merged_tags = list(dict.fromkeys(
+        [str(t).lstrip("#").strip() for t in (meta.get("tags") or []) if str(t).strip()]
+        + [t.lstrip("#") for t in trending_tags]
+        + ["Shorts"]
+    ))[:15]
+
     body = {
         "snippet": {
             "title": meta["title"][:100],
-            "description": meta["description"] + "\n\n#Shorts" + credit,
-            "tags": meta["tags"],
+            "description": f"{meta['description']}\n\n{hashtag_line}{credit}",
+            "tags": merged_tags,
             "categoryId": "27",
         },
         "status": {
@@ -1045,7 +1098,7 @@ def upload(video, meta):
     resp = None
     while resp is None:
         _, resp = req.next_chunk()
-    print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY)
+    print("Uploaded video id:", resp["id"], "| privacy:", PRIVACY, "| tags:", hashtag_line)
 
 
 def main():
